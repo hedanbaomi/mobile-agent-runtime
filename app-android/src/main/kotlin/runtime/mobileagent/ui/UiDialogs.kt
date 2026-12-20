@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -80,8 +81,8 @@ internal fun UnsavedChangesDialog(
                 else "The current edit has not been saved. Leaving will discard these changes; saved data is unchanged.",
             )
         },
-        confirmButton = { Button(onClick = onDiscard) { Text(if (chinese) "放弃并离开" else "Discard and leave") } },
-        dismissButton = { TextButton(onClick = onKeepEditing) { Text(if (chinese) "继续编辑" else "Keep editing") } },
+        confirmButton = { Button(onClick = onDiscard, modifier = Modifier.testTag("global.unsaved.discard")) { Text(if (chinese) "放弃并离开" else "Discard and leave") } },
+        dismissButton = { TextButton(onClick = onKeepEditing, modifier = Modifier.testTag("global.unsaved.keep")) { Text(if (chinese) "继续编辑" else "Keep editing") } },
     )
 }
 

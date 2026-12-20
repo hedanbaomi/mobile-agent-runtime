@@ -5,6 +5,7 @@ package runtime.mobileagent.observation
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -192,6 +193,38 @@ class ScreenActionObserveAfterTest {
         assertEquals(listOf<String?>("com.example.after"), p.expectedPackages)
     }
 
+    @Test fun delayedCallbackDoesNotWasteAReadOnThePreActionSequence() = test {
+        val p = DualPort().apply { sequenceIncrement = 0 }
+        val e = ScreenActionToolExecutor(p, { binding }, { true })
+        val call = call(observeAfter = """{"text":"after-click","timeout_ms":3000}""")
+        assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+        val task = async { e.approve(call.callId) }
+        p.changes.subscriptionCount.first { it > 0 }
+        assertEquals(0, p.captures)
+        assertEquals(1, p.dispatches)
+        p.changes.value++
+        val observed = requireNotNull(value(task.await()).obj("observation"))
+        assertEquals("observed", observed.text("status"))
+        assertEquals(freshHandle, observed.text("observation_id"))
+        assertEquals(1, p.captures)
+        assertTrue(e.approve(call.callId) is ToolResult.Invalid)
+        assertEquals(1, p.dispatches)
+    }
+
+    @Test fun missingCallbackTimesOutWithoutReplayingOrReadingTheOldFrame() = test {
+        val p = DualPort().apply { sequenceIncrement = 0 }
+        val e = ScreenActionToolExecutor(p, { binding }, { true })
+        val call = call(observeAfter = """{"timeout_ms":100}""")
+        assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+        val result = value(e.approve(call.callId))
+        assertEquals("performed", result.text("status"))
+        assertEquals("timeout", result.obj("observation")?.text("status"))
+        assertEquals(result, value(e.invoke(call)))
+        assertEquals(0, p.captures)
+        assertEquals(1, p.dispatches)
+        assertEquals(0, p.changes.subscriptionCount.value)
+    }
+
     @Test fun aConditionalObserveAfterWaitsForTheEventThatMakesItMatch() = test {
         val p = DualPort().apply { label = "not-yet" }
         val e = ScreenActionToolExecutor(p, { binding }, { true })
@@ -333,10 +366,60 @@ class ScreenActionObserveAfterTest {
         assertEquals(1, p.dispatches); assertEquals(1, p.captures)
     }
 
+    @Test fun compactFollowUpPreservesTheActionAndOnlyExplicitConditionsWait() = test {
+        for (conditional in listOf(false, true)) {
+            val p = DualPort().apply {
+                sequenceIncrement = if (conditional) 1 else 0
+                nodes = List(8) { ScreenNode(it, null, "ready", "", "Button", listOf(0, 0, 5, 8),
+                    true, false, false, true, listOf("click")) }
+            }
+            val e = ScreenActionToolExecutor(p, { binding }, { true })
+            val plan = if (conditional) """{"compact":true,"text":"ready"}""" else """{"compact":true}"""
+            val call = call(observeAfter = plan)
+            assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+            val result = value(e.approve(call.callId))
+            assertEquals("performed", result.text("status"))
+            assertEquals(false, result.flag("observe_again"))
+            val observed = requireNotNull(result.obj("observation"))
+            assertNotNull(observed.obj("node_defaults"))
+            if (conditional) assertEquals(true, observed.flag("matched")) else assertNull(observed["matched"])
+            assertEquals(freshHandle, observed.text("observation_id"))
+            val target = observed.getValue("nodes").jsonArray[3].jsonObject
+            assertEquals(3, target.getValue("index").jsonPrimitive.int)
+            assertEquals("click", target.getValue("actions").jsonArray.single().jsonPrimitive.content)
+            assertEquals(result, value(e.invoke(call)))
+            p.changes.value++
+            assertTrue(e.invoke(call) is ToolResult.Denied)
+            assertEquals(1, p.dispatches)
+            assertEquals(1, p.captures)
+        }
+    }
+
+    @Test fun compactCannotBypassFullByteLimitOrRevocation() = test {
+        for (revoke in listOf(false, true)) {
+            val p = DualPort().apply {
+                if (revoke) beforeCapture = { access.value = ScreenAccess(false, true, 2) }
+                else nodes = oversizedObservationNodes()
+            }
+            val e = ScreenActionToolExecutor(p, { binding }, { true })
+            val call = call(observeAfter = """{"compact":true}""")
+            assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+            val result = value(e.approve(call.callId))
+            assertEquals("performed", result.text("status"))
+            val observed = requireNotNull(result.obj("observation"))
+            assertEquals(if (revoke) "withheld" else "unavailable", observed.text("status"))
+            if (!revoke) assertEquals("SCREEN_RESULT_LIMIT", observed.text("reason"))
+            assertNoScreenContent(result, p)
+            assertEquals(1, p.dispatches)
+            assertEquals(1, p.captures)
+        }
+    }
+
     @Test fun malformedObserveAfterRejectsBeforeAnyApprovalOrDispatch() = test {
         val p = DualPort()
         val e = ScreenActionToolExecutor(p, { binding }, { true })
-        val bad = listOf("\"x\"", "[]", "null", "{\"unknown\":1}", "{\"text\":\"\"}",
+        val bad = listOf("""{"compact":null}""", """{"compact":1}""", """{"compact":"true"}""",
+            """{"compact":"false"}""", """{"compact":{}}""", """{"compact":[]}""", "\"x\"", "[]", "null", "{\"unknown\":1}", "{\"text\":\"\"}",
             "{\"text\":\"" + "a".repeat(201) + "\"}", "{\"timeout_ms\":0}", "{\"timeout_ms\":10001}",
             "{\"timeout_ms\":\"1000\"}", "{\"timeout_ms\":1.5}", "{\"package_name\":\"not a package\"}",
             "{\"package_name\":null}")

@@ -91,6 +91,8 @@ interface ThreadWorkspacePort {
         get() = "线程工作区绑定存储未就绪。"
 
     fun conversationWorkspaceBinding(conversationId: String): ConversationWorkspaceBinding? = null
+    /** Null means this adapter needs the individual, display-only fallback. */
+    fun workspaceIdsForDisplay(conversationIds: Collection<String>): Map<String, String>? = null
     fun bindConversationWorkspace(binding: ConversationWorkspaceBinding): ConversationWorkspaceBinding =
         error(unavailableMessage)
 
@@ -371,10 +373,14 @@ internal fun validateAgentWorkspaceDefaultDraft(editor: AgentEditorUi) {
     require(workspace.readable) { "默认工作区必须具备读取权限。" }
 }
 
-class AgentsViewModel(
+class AgentsViewModel internal constructor(
     application: Application,
     private val savedStateHandle: SavedStateHandle,
+    private val editorWriteDispatcher: kotlinx.coroutines.CoroutineDispatcher,
 ) : AndroidViewModel(application) {
+    constructor(application: Application, savedStateHandle: SavedStateHandle) :
+        this(application, savedStateHandle, Dispatchers.IO)
+
     private val app = application as MobileAgentApp
     private val grantPort: AgentGrantPort =
         (app.container as? AgentGrantPortProvider)?.agentGrantPort ?: AgentGrantPort.EMPTY
@@ -417,28 +423,29 @@ class AgentsViewModel(
     }
 
     fun reload() {
-        state.value = loadState(state.value)
+        if (!saving.value) state.value = loadState(state.value)
     }
 
     private fun loadState(current: AgentsUiState): AgentsUiState {
-        val profiles = app.container.profiles
+        val models = app.container.profiles.listModels()
+        val modelNames = models.associate { it.id to it.modelId }
         val agents = app.container.agents.listOverviews()
         val enabledSkillIds = loadGrantData(null).trustedSkills.filter { it.enabled && it.trusted }.map { it.installId }.toSet()
         val selected = current.selectedAgentId
             ?: savedStateHandle.get<String>(SELECTED_AGENT_KEY)
             ?: app.container.uiPreferences.getString("selected-agent", null)
-        val selectedId = selected?.takeIf { id -> agents.any { it.id == id } }
-        val summary = selectedId?.let { editorFrom(it) }
+        val selectedOverview = agents.firstOrNull { it.id == selected }
+        val summary = selectedOverview?.let { editorFrom(it, models) }
         return current.copy(
             agents = agents.map { agent ->
                 AgentCardUi(agent.id, agent.name, agent.revision,
-                    profiles.getModel(agent.chatProfileId)?.modelId ?: "模型不可用",
+                    modelNames[agent.chatProfileId] ?: "模型不可用",
                     "${agent.knowledgeBaseIds.size} 个知识库 · ${activeSkillBindingCount(agent.skillIds, enabledSkillIds)} 个活动 Skill",
                     agent.mode)
             },
-            selectedAgentId = selectedId,
+            selectedAgentId = selectedOverview?.id,
             summary = summary,
-            hasRerankerModels = profiles.listModels().any { it.isRerankEndpoint() },
+            hasRerankerModels = models.any { it.isRerankEndpoint() },
             grantStoreAvailable = grantPort.available,
             grantStoreError = grantPortError,
         )
@@ -469,12 +476,14 @@ class AgentsViewModel(
 
     fun openEditor(id: String?) {
         if (saving.value) return
+        val target = resolveAgentEditorTarget(id, savedStateHandle, EDITOR_ID_KEY, app.container.agents::getOverview)
+            as? AgentEditorTarget.Open ?: return
         characterImports.cancel()
         editorSessionToken += 1L
         pendingWorkspaceDraft = null
         pendingFullDeviceDraft = null
         val needsCard = characterCardNeedsLoad(app.container.agents, id)
-        val editor = editorFrom(id).copy(characterCardLoading = needsCard)
+        val editor = editorFrom(target.profile, app.container.profiles.listModels()).copy(characterCardLoading = needsCard)
         editorBaseline = editor
         savedStateHandle[EDITOR_ID_KEY] = id
         state.value = state.value.copy(
@@ -605,9 +614,20 @@ class AgentsViewModel(
 
     private data class SaveResult(val agentId: String, val workspaceUpdated: Boolean)
 
-    /** Freeze the editor until durable writes and privileged reattachment finish off Main. */
-    fun save() {
-        viewModelScope.launch { saveAndAwait() }
+    private val setupResult = mutableStateOf<String?>(null)
+    internal val configuredAgentId: String? get() = setupResult.value
+
+    internal fun consumeSetupResult(expected: String): Boolean {
+        if (expected != setupResult.value) return false
+        setupResult.value = null
+        return true
+    }
+
+    /** The write and its one-shot result outlive a configuration change in the editor. */
+    fun save(returnToChat: Boolean = false) {
+        viewModelScope.launch {
+            if (saveAndAwait() && returnToChat) setupResult.value = state.value.selectedAgentId
+        }
     }
 
     internal suspend fun saveAndAwait(): Boolean = withContext(Dispatchers.Main.immediate) {
@@ -618,7 +638,7 @@ class AgentsViewModel(
         try {
             // Once persistence begins, finish success or compensating rollback even if the
             // editor's owner is cleared. No profile is left behind by a cancelled UI job.
-            val result = withContext(NonCancellable + Dispatchers.IO) { persistEditor(editor) }
+            val result = withContext(NonCancellable + editorWriteDispatcher) { persistEditor(editor) }
             app.container.uiPreferences.edit().putString("selected-agent", result.agentId).apply()
             savedStateHandle[SELECTED_AGENT_KEY] = result.agentId
             savedStateHandle.remove<String>(EDITOR_ID_KEY)
@@ -924,10 +944,13 @@ class AgentsViewModel(
         ) { "默认工作区保存返回了不一致的绑定。" }
     }
 
-    private fun editorFrom(id: String?): AgentEditorUi {
-        val agent = id?.let { app.container.agents.getOverview(it) }
-        val options = app.container.profiles.listModels().map { model ->
-            val provider = app.container.profiles.getProvider(model.providerId)
+    private fun editorFrom(id: String?): AgentEditorUi =
+        editorFrom(id?.let { app.container.agents.getOverview(it) }, app.container.profiles.listModels())
+
+    private fun editorFrom(agent: AgentProfile?, models: List<runtime.mobileagent.domain.ModelProfile>): AgentEditorUi {
+        val providers = app.container.profiles.listProviders().associateBy { it.id }
+        val options = models.map { model ->
+            val provider = providers[model.providerId]
             AgentModelOptionUi(model.id, "${provider?.name.orEmpty()} / ${model.modelId}", model.role.name, model.capabilities)
         }
         val knowledge = app.container.db.query("SELECT id,name FROM knowledge_bases WHERE deleted_at IS NULL ORDER BY name,id").map { row ->
@@ -935,32 +958,7 @@ class AgentsViewModel(
                 row.string("id") in agent?.knowledgeBaseIds.orEmpty(), "仅本 Agent 可检索已绑定的知识库")
         }
         val grantData = loadGrantData(agent?.id)
-        val skills = grantData.trustedSkills.map { skill ->
-            val bound = skill.installId in agent?.skillIds.orEmpty()
-            AgentResourceBindingUi(
-                id = skill.installId,
-                name = skill.name,
-                type = "skill",
-                enabled = bound,
-                // enabled preserves association intent; checkbox activity also requires available.
-                // Paused associations remain removable without enabling the Skill.
-                selectable = (skill.enabled && skill.trusted) || bound,
-                available = skill.enabled && skill.trusted,
-                permissionSummary = when {
-                    !skill.enabled && bound -> "已关联，禁用期间暂停；启用后新会话恢复，暂停期间创建的会话不会追加此技能"
-                    !skill.enabled -> "未启用；请先在技能页启用后绑定"
-                    !skill.trusted -> "包身份或 Skill 授权未验证"
-                    else -> "执行仍受当前逐资源授权约束"
-                },
-            )
-        }
-        val missingSkills = agent?.skillIds.orEmpty().filter { id -> skills.none { it.id == id } }.map { installId ->
-            AgentResourceBindingUi(
-                id = installId, name = "Skill $installId", type = "skill", enabled = true,
-                selectable = true, available = false,
-                permissionSummary = "已关联，但安装或授权信息不可用；可取消关联，不能自动丢弃",
-            )
-        }
+        val skills = agentSkillOptions(grantData.trustedSkills, agent?.skillIds.orEmpty())
         val revisions = agent?.let { app.container.agents.listPromptRevisions(it.id) }.orEmpty()
         val prompt = agent?.let { app.container.agents.getPromptRevision(it.promptRevisionId)?.template }.orEmpty()
         return AgentEditorUi(
@@ -975,7 +973,7 @@ class AgentsViewModel(
             parameters = agent?.parameterOverridesJson?.let { raw ->
                 runCatching { Json.parseToJsonElement(raw).jsonObject.mapValues { it.value.toString() } }.getOrDefault(emptyMap())
             }.orEmpty(),
-            resourceBindings = knowledge + skills + missingSkills + worldBookBindings(app.container, agent),
+            resourceBindings = knowledge + skills + worldBookBindings(app.container, agent),
             workspaces = grantData.workspaces,
             grants = grantData.grants,
             trustedSkills = grantData.trustedSkills,

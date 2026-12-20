@@ -3,7 +3,11 @@
 
 package runtime.mobileagent
 
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -25,7 +30,6 @@ import runtime.mobileagent.feature.chat.ConversationScreen
 
 /**
  * Compose regression coverage for "read history without being pulled to the bottom".
- * Device tests are executed by the main Agent; this file only has to compile here.
  */
 class ChatScrollFollowUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
@@ -38,7 +42,7 @@ class ChatScrollFollowUiTest {
         text = (1..lines).joinToString("\n") { "第 $it 行：守密人描述了旅馆走廊与门后的声响。" },
     )
 
-    private fun content() {
+    private fun content(modifier: @androidx.compose.runtime.Composable () -> Modifier = { Modifier }) {
         compose.setContent {
             MaterialTheme {
                 ConversationScreen(
@@ -48,6 +52,7 @@ class ChatScrollFollowUiTest {
                         language = "zh-CN",
                     ),
                     actions = ChatActions(),
+                    modifier = modifier(),
                     showGlobalMenu = false,
                 )
             }
@@ -55,6 +60,25 @@ class ChatScrollFollowUiTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("conversation.list").fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    @Test fun aLateLoadedPageStartsAtTheNewestTurnAndCanJumpBackAcrossManyRows() {
+        var loading by mutableStateOf(true)
+        val rows = List(300) { ChatMessageUi("m$it", if (it % 2 == 0) "user" else "assistant", "Turn $it") }
+        compose.setContent {
+            MaterialTheme {
+                ConversationScreen(ChatUiState(loading = loading, selectedSessionId = "late", hasMoreMessages = true,
+                    messages = if (loading) emptyList() else rows), headerInShell = true)
+            }
+        }
+        compose.runOnIdle { loading = false }
+        val jump = compose.onNodeWithTag("conversation.scroll.latest")
+        compose.onNodeWithTag("conversation.message.m299").assertIsDisplayed()
+        jump.assertDoesNotExist()
+        compose.onNodeWithTag("conversation.list").performScrollToIndex(4)
+        jump.assertIsDisplayed().performClick()
+        compose.onNodeWithTag("conversation.message.m299").assertIsDisplayed()
+        jump.assertDoesNotExist()
     }
 
     @Test fun tallLastMessageScrolledUpStaysPutWhenNewContentArrives() {
@@ -83,6 +107,56 @@ class ChatScrollFollowUiTest {
         val after = compose.onNodeWithTag("conversation.list").fetchSemanticsNode()
             .config[SemanticsProperties.VerticalScrollAxisRange].value()
         assertEquals("New content moved the reading position", before, after, 0.1f)
+    }
+
+    @Test fun keyboardAndDraftResizePinOnlyAReaderWhoWasAlreadyFollowing() {
+        var viewport by mutableStateOf(500.dp)
+        messages = listOf(longAssistant("answer", 90))
+        content { Modifier.height(viewport) }
+        val jump = compose.onNodeWithTag("conversation.scroll.latest")
+        val list = compose.onNodeWithTag("conversation.list")
+        jump.assertDoesNotExist()
+        compose.runOnIdle { viewport = 290.dp }
+        compose.waitForIdle()
+        jump.assertDoesNotExist()
+        list.performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        jump.assertIsDisplayed()
+        fun position() = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        val reading = position()
+        compose.runOnIdle { viewport = 235.dp }
+        compose.waitForIdle()
+        jump.assertIsDisplayed()
+        assertEquals("A viewport change moved the reader", reading, position(), 0.1f)
+    }
+
+    @Test fun revealingTheBottomByResizingDoesNotResumeAutomaticFollowing() {
+        var viewport by mutableStateOf(265.dp)
+        messages = listOf(longAssistant("answer", 90))
+        content { Modifier.height(viewport) }
+        val jump = compose.onNodeWithTag("conversation.scroll.latest")
+        val list = compose.onNodeWithTag("conversation.list")
+        val delta = with(compose.density) { 68.dp.toPx() }
+        list.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, delta), delayMillis = 140)
+            advanceEventTime(200)
+            up()
+        }
+        compose.waitForIdle()
+        jump.assertIsDisplayed()
+        compose.runOnIdle { viewport = 480.dp }
+        compose.waitForIdle()
+        jump.assertDoesNotExist()
+        compose.runOnIdle { viewport = 265.dp }
+        compose.waitForIdle()
+        jump.assertIsDisplayed()
+        compose.runOnIdle { messages = messages + ChatMessageUi("new", "user", "下一条消息") }
+        compose.waitForIdle()
+        jump.assertIsDisplayed()
+        jump.performClick()
+        compose.waitForIdle()
+        jump.assertDoesNotExist()
     }
 
     @Test fun followingKeepsTallLastMessageBottomPinnedWhileTextGrows() {

@@ -3,6 +3,7 @@
 
 package runtime.mobileagent.data
 
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
@@ -20,6 +21,93 @@ import runtime.mobileagent.domain.ReasoningPart
 import runtime.mobileagent.domain.TextPart
 
 class ConversationMessagePartsRepositoryTest {
+    @Test
+    fun literalActiveTitleSearchPagesThroughEqualTimesAndNeverReadsMessageBodies() = runBlocking {
+        JdbcSqlConnection().use { db ->
+            Migrations.apply(db)
+            val repo = ConversationRepository(db)
+            val snapshot = createSnapshot(db)
+            val instant = "2026-12-20T00:00:00Z"
+            val phrase = "周末 %_ O'Neil"
+            val chats = List(9) { index ->
+                repo.create(snapshot, "$phrase $index", "chat.$index", instant)
+            }
+            val decoy = repo.create(snapshot, "周末 52 O'Neil", "decoy", instant)
+            repo.append(decoy.id, MessageRole.USER, phrase)
+            assertEquals(true, repo.setArchived(chats[4].id, true))
+            val reads = mutableListOf<Int>()
+            val reader = ConversationRepository(object : SqlConnection by db {
+                override fun query(sql: String, args: List<Any?>): List<SqlRow> {
+                    check(!sql.contains("messages", ignoreCase = true))
+                    return db.query(sql, args).also { reads += it.size }
+                }
+            })
+            val first = reader.searchActiveTitles("  周末 %_ o'neil  ", limit = 3)
+            val second = reader.searchActiveTitles(phrase, first.nextCursor, 3)
+            val third = reader.searchActiveTitles(phrase, second.nextCursor, 3)
+            assertEquals(listOf(4, 4, 2), reads)
+            assertEquals(chats.filterIndexed { i, _ -> i != 4 }, first.conversations + second.conversations + third.conversations)
+            assertEquals(null, third.nextCursor)
+            assertEquals(0, reader.searchActiveTitles("' or 1=1 --").conversations.size)
+            for (bad in listOf(" ", "x\u0000")) {
+                assertEquals(true, runCatching { reader.searchActiveTitles(bad) }.exceptionOrNull() is IllegalArgumentException)
+            }
+            assertEquals(true, runCatching { reader.searchActiveTitles("o", limit = 101) }.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
+    @Test
+    fun asciiSearchIncludesTitlesWhoseUnicodeLettersFoldToAscii() = runBlocking {
+        JdbcSqlConnection().use { db ->
+            Migrations.apply(db)
+            val repo = ConversationRepository(db)
+            val snapshot = createSnapshot(db)
+            val title = "İstanbul ıce ſtudy Kit"
+            val chat = repo.create(snapshot, title)
+            for (query in listOf("istanbul", "ICE", "Study", "kit")) {
+                assertEquals(true, title.contains(query, ignoreCase = true))
+                assertEquals(listOf(chat), repo.searchActiveTitles(query).conversations)
+            }
+        }
+    }
+
+    @Test
+    fun accentedTitleSearchUsesTheSameCaseFoldingAcrossSparseKeysetPages() = runBlocking {
+        JdbcSqlConnection().use { db ->
+            Migrations.apply(db)
+            val repo = ConversationRepository(db)
+            val snapshot = createSnapshot(db)
+            val chats = List(215) { index ->
+                repo.create(snapshot, if (index % 103 == 0) "École $index" else "Ordinary",
+                    "label." + index.toString().padStart(3, '0'), "2026-12-19T00:00:00Z")
+            }
+            val first = repo.searchActiveTitles("école", limit = 2)
+            val last = repo.searchActiveTitles("école", after = first.nextCursor, limit = 2)
+            assertEquals(listOf(chats[0], chats[103]), first.conversations)
+            assertEquals(listOf(chats[206]), last.conversations)
+            assertEquals(null, last.nextCursor)
+        }
+    }
+
+    @Test
+    fun renamingDoesNotReorderOrRewriteTheConversationAndRejectsStaleUpdates() {
+        JdbcSqlConnection().use { db ->
+            Migrations.apply(db)
+            val repo = ConversationRepository(db)
+            val chat = repo.create(createSnapshot(db), "Original title")
+            val message = repo.append(chat.id, MessageRole.USER, "Keep this transcript unchanged.")
+            val before = requireNotNull(repo.get(chat.id))
+            assertEquals(true, repo.rename(chat.id, chat.title, "  Trip notes  "))
+            assertEquals(false, repo.rename(chat.id, chat.title, "Outdated"))
+            assertEquals(before.copy(title = "Trip notes"), repo.get(chat.id))
+            assertEquals(listOf(message), repo.messages(chat.id))
+            assertThrows(IllegalArgumentException::class.java) { repo.rename(chat.id, "Trip notes", "x".repeat(97)) }
+            assertEquals(true, repo.setArchived(chat.id, true))
+            assertEquals(false, repo.rename(chat.id, "Trip notes", "Should not apply"))
+            assertEquals(before.copy(title = "Trip notes", archived = true), repo.get(chat.id))
+        }
+    }
+
     @Test
     fun anotherRepositoryArchivingDuringPreflightRejectsUserAppendAndRunAdmission() {
         JdbcSqlConnection().use { db ->

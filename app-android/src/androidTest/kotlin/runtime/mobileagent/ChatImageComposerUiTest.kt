@@ -3,7 +3,10 @@
 
 package runtime.mobileagent
 
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
@@ -70,6 +73,35 @@ class ChatImageComposerUiTest {
         assertEquals(1, sends)
         assertEquals(1, picks)
         assertEquals(listOf("image-2"), removed)
+    }
+
+    @Test
+    fun shortKeyboardViewportKeepsAttachmentsAndControlsReachable() {
+        val removed = mutableListOf<String>()
+        var sendCount = 0
+        compose.setContent {
+            MaterialTheme {
+                ConversationScreen(
+                    state = state(3).copy(input = "First\nSecond\nThird\nFourth"),
+                    modifier = Modifier.height(112.dp),
+                    headerInShell = true,
+                    actions = ChatActions(onSend = { sendCount++ }, onPickImages = {}, onRemovePendingImage = { removed += it }),
+                )
+            }
+        }
+        val row = compose.onNodeWithTag("conversation.composer.pendingImages").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val input = compose.onNodeWithTag("conversation.composer.input").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Attachments must not take the last line from the editor", row.right <= input.left)
+        compose.onNodeWithTag("conversation.composer.pendingCount").assertIsDisplayed()
+        val remove = compose.onNodeWithTag("conversation.composer.removeImage.image-1").assertIsDisplayed()
+        val minSize = with(compose.density) { 48.dp.toPx() } - 1
+        for (target in listOf(remove, compose.onNodeWithTag("conversation.composer.send"))) {
+            val box = target.fetchSemanticsNode().boundsInRoot
+            assertTrue(box.width >= minSize && box.height >= minSize)
+            target.performClick()
+        }
+        assertEquals(listOf("image-1"), removed)
+        assertEquals(1, sendCount)
     }
 
     @Test

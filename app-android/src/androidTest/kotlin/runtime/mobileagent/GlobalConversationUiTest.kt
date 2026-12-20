@@ -337,6 +337,37 @@ class GlobalConversationUiTest {
     }
 
     @Test
+    fun movingBetweenModalAndPermanentDrawersRetainsTheOpenPage() {
+        var width by mutableStateOf(320.dp)
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.requiredWidth(width).height(480.dp)) {
+                    GlobalDrawerShell(
+                        selectedRoute = "settings",
+                        destinations = emptyList(),
+                        onRouteSelected = {},
+                        content = {
+                            var detail by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                            androidx.compose.material3.TextButton(
+                                onClick = { detail = true },
+                                modifier = Modifier.testTag(if (detail) "detail" else "root"),
+                            ) { androidx.compose.material3.Text("Page") }
+                        },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("root").performClick()
+        compose.onNodeWithTag("detail").assertExists()
+        compose.runOnIdle { width = 700.dp }
+        compose.onNodeWithTag("global.drawer.permanent").assertExists()
+        compose.onNodeWithTag("detail").assertExists()
+        compose.runOnIdle { width = 320.dp }
+        compose.onNodeWithTag("global.drawer.modal").assertExists()
+        compose.onNodeWithTag("detail").assertExists()
+    }
+
+    @Test
     fun wideTopLevelDoesNotRenderCompactMenu() {
         // Landscape alone can still be below the 600 dp breakpoint on API 26.
         // Supply a known wide viewport and keep the wide/menu assertions intact.
@@ -401,10 +432,12 @@ class GlobalConversationUiTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun wideShellUsesPermanentDrawerAndConversationHasNoSecondDrawer() {
         val state = drawerState()
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f)) {
+            // Width(700.dp) alone is still constrained to the physical width of a small phone.
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(700.dp, 640.dp))) {
                 MaterialTheme {
                     GlobalDrawerShell(
                         selectedRoute = "chat",
@@ -544,17 +577,19 @@ class GlobalConversationUiTest {
     @Test
     fun conversationTopBarUsesIconButtonsOnNarrowScreen() {
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 1.6f)) {
-                MaterialTheme {
-                    Box(Modifier.width(320.dp).height(640.dp)) {
-                        ConversationScreen(
-                            state = drawerState().copy(
-                                workspaceAccess = runtime.mobileagent.feature.chat.ChatWorkspaceAccessUi(
-                                    workspaceSummary = "/storage/emulated/0/Download",
-                                    systemAccessLabel = "Shizuku",
+            runtime.mobileagent.ui.AppLocalizedResources(drawerState().language) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 1.6f)) {
+                    MaterialTheme {
+                        Box(Modifier.width(320.dp).height(640.dp)) {
+                            ConversationScreen(
+                                state = drawerState().copy(
+                                    workspaceAccess = runtime.mobileagent.feature.chat.ChatWorkspaceAccessUi(
+                                        workspaceSummary = "/storage/emulated/0/Download",
+                                        systemAccessLabel = "Shizuku",
+                                    ),
                                 ),
-                            ),
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -613,10 +648,12 @@ class GlobalConversationUiTest {
     @Test
     fun landscapeNarrowHeightKeepsMenuIconReachable() {
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 1.8f)) {
-                MaterialTheme {
-                    Box(Modifier.width(640.dp).height(320.dp)) {
-                        ConversationScreen(state = drawerState())
+            runtime.mobileagent.ui.AppLocalizedResources(drawerState().language) {
+                CompositionLocalProvider(LocalDensity provides Density(1f, fontScale = 1.8f)) {
+                    MaterialTheme {
+                        Box(Modifier.width(640.dp).height(320.dp)) {
+                            ConversationScreen(state = drawerState())
+                        }
                     }
                 }
             }

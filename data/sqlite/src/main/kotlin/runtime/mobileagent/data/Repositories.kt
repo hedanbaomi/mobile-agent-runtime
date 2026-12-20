@@ -166,6 +166,10 @@ class ProfileRepository(private val db: SqlConnection) {
 
     fun model(id: String): ModelProfile? = getModel(id)
 
+    /** Presence only. The actual model is still decoded and validated before use. */
+    fun hasModelWithRole(role: ModelRole): Boolean =
+        db.query("SELECT id FROM model_profiles WHERE role = ? LIMIT 1", listOf(role.name)).isNotEmpty()
+
     fun listModels(providerId: String? = null): List<ModelProfile> {
         val rows = if (providerId == null) {
             db.query("SELECT * FROM model_profiles ORDER BY model_id, id")

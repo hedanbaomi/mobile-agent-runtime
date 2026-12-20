@@ -6,8 +6,8 @@ internal enum class QuickStartStep { MODEL, AGENT, MESSAGE, COMPLETE }
 
 /** Persistent facts, not a wizard counter: deletion and failed sends cannot report completion. */
 internal fun quickStartStep(hasChatModel: Boolean, hasAgent: Boolean, hasCompletedRun: Boolean): QuickStartStep = when {
-    hasCompletedRun -> QuickStartStep.COMPLETE
     !hasChatModel -> QuickStartStep.MODEL
     !hasAgent -> QuickStartStep.AGENT
+    hasCompletedRun -> QuickStartStep.COMPLETE
     else -> QuickStartStep.MESSAGE
 }

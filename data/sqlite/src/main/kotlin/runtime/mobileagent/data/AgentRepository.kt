@@ -48,6 +48,8 @@ class AgentRepository(
     fun getOverview(id: String): AgentProfile? =
         db.query("SELECT ${CharacterCardStorage.OVERVIEW_COLUMNS} FROM agent_profiles WHERE id = ?", listOf(id)).singleOrNull()?.toAgent()
 
+    fun hasAnyAgent(): Boolean = db.query("SELECT id FROM agent_profiles LIMIT 1").isNotEmpty()
+
     fun listOverviews(): List<AgentProfile> =
         db.query("SELECT ${CharacterCardStorage.OVERVIEW_COLUMNS} FROM agent_profiles ORDER BY name, id").map { it.toAgent() }
 

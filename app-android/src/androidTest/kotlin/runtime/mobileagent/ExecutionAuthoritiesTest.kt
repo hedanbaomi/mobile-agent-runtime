@@ -285,7 +285,7 @@ class ExecutionAuthoritiesTest {
 }
 
 /** A deterministic adapter fake used only by Settings authority seam tests. */
-private class FakeSettingsAuthorityPort : SettingsAuthorityPort {
+internal class FakeSettingsAuthorityPort : SettingsAuthorityPort {
     val token = "0123456789abcdef".repeat(4)
     var requestReplaceExistingTrust = false
     var cancelCalls = 0

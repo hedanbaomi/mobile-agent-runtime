@@ -9,6 +9,20 @@ import org.junit.jupiter.api.Test
 
 class ChatSessionWorkspaceLabelsTest {
     @Test
+    fun timeIsLocalAndFallbackLabelsRespectTheSelectedLanguage() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val today = java.time.LocalDate.of(2026, 12, 20)
+        assertEquals("01:30", sessionTimeLabel("2026-12-19T17:30:45.123Z", zone, today))
+        assertEquals("01:30", sessionTimeLabel("2026-12-20T01:30:45+08:00", zone, today))
+        assertEquals("12-19", sessionTimeLabel("2026-12-19T12:30:45Z", zone, today))
+        assertEquals("2025-12-19", sessionTimeLabel("2025-12-19T12:30:45Z", zone, today))
+        assertEquals("legacy", sessionTimeLabel("legacy"))
+        assertEquals(mapOf("a" to "Unbound", "b" to "Bound", "c" to "Offline"),
+            chatSessionWorkspaceLabels(listOf("a", "b", "c"), { if (it == "a") null else it },
+                { if (it == "b") null else error("unavailable") }, SessionLabels("Unbound", "Bound", "Offline", false)))
+    }
+
+    @Test
     fun emptySessionsDoNotReadBindingsOrPresentations() {
         assertTrue(chatSessionWorkspaceLabels(
             emptyList(), { error("unexpected binding read") }, { error("unexpected presentation read") },
@@ -75,5 +89,27 @@ class ChatSessionWorkspaceLabelsTest {
         unavailable = false
         currentTitle = "Recovered"
         assertEquals("Recovered", label())
+    }
+
+    @Test
+    fun pagedSessionProjectionFallsBackToConfigurationSnapshotWhenAgentWasDeleted() {
+        val conversations = listOf(
+            runtime.mobileagent.domain.Conversation("c1", "snap1111aaaa", "Live chat", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z"),
+            runtime.mobileagent.domain.Conversation("c2", "snap2222bbbb", "Deleted owner", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z"),
+            runtime.mobileagent.domain.Conversation("c3", "snap3333cccc", "Missing owner", "2026-12-20T01:00:00Z", "2026-12-20T01:00:00Z"),
+        )
+        val rows = projectChatSessionRows(
+            conversations = conversations,
+            owners = mapOf("snap1111aaaa" to "live-agent", "snap2222bbbb" to "deleted-agent"),
+            names = mapOf("live-agent" to "Travel"),
+            labels = PageWorkspaceLabels(mapOf("c1" to "Docs", "c2" to "No workspace", "c3" to "No workspace"), setOf("c2", "c3")),
+            configurationSnapshotLabel = { "Configuration snapshot $it" },
+        )
+        assertEquals("Travel", rows[0].agentName)
+        assertEquals("live-agent", rows[0].agentId)
+        assertEquals("Configuration snapshot snap2222", rows[1].agentName)
+        assertEquals("deleted-agent", rows[1].agentId)
+        assertEquals("Configuration snapshot snap3333", rows[2].agentName)
+        assertEquals(null, rows[2].agentId)
     }
 }

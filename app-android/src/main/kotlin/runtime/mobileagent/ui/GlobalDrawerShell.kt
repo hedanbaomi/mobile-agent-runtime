@@ -70,6 +70,7 @@ fun GlobalDrawerShell(
     destinations: List<AppNavigationDestination>,
     onRouteSelected: (String) -> Unit,
     drawerOpen: Boolean = false,
+    modalDrawerEnabled: Boolean = true,
     onDrawerOpenChange: (Boolean) -> Unit = {},
     showCompactOpenButton: Boolean = false,
     compactOpenButtonLabel: String = "打开菜单",
@@ -84,7 +85,8 @@ fun GlobalDrawerShell(
     navigationBackLabel: String = "返回",
     consumeBottomSystemInsets: Boolean = true,
     modifier: Modifier = Modifier,
-    drawerWidth: Dp = 280.dp,
+    drawerWidth: Dp = 304.dp,
+    headerContent: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
     drawerContent: @Composable (onClose: () -> Unit) -> Unit = { onClose ->
         GlobalDrawerDestinationContent(
@@ -97,20 +99,25 @@ fun GlobalDrawerShell(
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
+        val modalEnabled = !wide && modalDrawerEnabled
+        val permanentWidth = minOf(drawerWidth, maxWidth * 0.42f)
+        val compactWidth = minOf(drawerWidth, (maxWidth - 40.dp).coerceAtLeast(1.dp))
         val scope = rememberCoroutineScope()
         val drawerState = rememberDrawerState(
-            if (drawerOpen) DrawerValue.Open else DrawerValue.Closed,
+            if (modalEnabled && drawerOpen) DrawerValue.Open else DrawerValue.Closed,
         )
         fun closeDrawer() {
             onDrawerOpenChange(false)
             scope.launch { drawerState.close() }
         }
-        LaunchedEffect(drawerOpen) {
-            if (drawerOpen && !drawerState.isOpen) drawerState.open()
-            if (!drawerOpen && drawerState.isOpen) drawerState.close()
+        LaunchedEffect(drawerOpen, modalEnabled) {
+            if (!modalEnabled) {
+                drawerState.snapTo(DrawerValue.Closed)
+            } else if (drawerOpen && !drawerState.isOpen) drawerState.open()
+            else if (!drawerOpen && drawerState.isOpen) drawerState.close()
         }
-        LaunchedEffect(drawerState.currentValue) {
-            val open = drawerState.isOpen
+        LaunchedEffect(drawerState.currentValue, modalEnabled) {
+            val open = modalEnabled && drawerState.isOpen
             if (open != drawerOpen) onDrawerOpenChange(open)
         }
         BackHandler(enabled = !wide && drawerState.isOpen) { closeDrawer() }
@@ -123,102 +130,106 @@ fun GlobalDrawerShell(
         val headerColor = if (easterEgg) Color(0xFF66CCFF) else palette.background
         val headerInk = if (easterEgg) Color(0xFF003B52) else palette.onBackground
         val headerAccent = if (easterEgg) palette.onPrimaryContainer else palette.primary
-        val shell: @Composable () -> Unit = {
-        Scaffold(
-            modifier = Modifier.fillMaxSize().testTag("global.shell"),
-            contentWindowInsets = windowInsets,
-            topBar = {
+        // Keep NavHost at one composition location. Switching between two content lambdas
+        // invalidates the saved state of the current page when a phone rotates past 600 dp.
+        Row(Modifier.fillMaxSize().then(if (wide) Modifier.testTag("global.shell.wide") else Modifier)) {
+            if (wide) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().testTag("global.shell.topBar"),
-                    color = headerColor,
-                    contentColor = headerInk,
+                    modifier = Modifier.width(permanentWidth).fillMaxHeight()
+                        .testTag("global.drawer.permanent"),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 1.dp,
                 ) {
-                    Row(
-                        Modifier
-                            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!drawerState.isOpen && !drawerOpen) {
-                            when {
-                                showBack -> IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.size(48.dp).testTag("global.shell.navigation.back"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = navigationBackLabel)
-                                }
-                                showMenu -> IconButton(
-                                    onClick = { onDrawerOpenChange(true) },
-                                    modifier = Modifier.size(48.dp).testTag("global.shell.navigation.menu"),
-                                ) {
-                                    Icon(Icons.Filled.Menu, contentDescription = compactOpenButtonLabel)
-                                }
-                            }
-                        } else if (showBack || showMenu) {
-                            Box(Modifier.size(48.dp))
-                        }
-                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = headerInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.semantics { heading() }.testTag("global.shell.title"),
-                            )
-                            if (headerSubtitle.isNotBlank()) {
-                                Text(
-                                    headerSubtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = headerAccent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
+                    Box(Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))) {
+                        drawerContent { onDrawerOpenChange(false) }
                     }
-                }
-            },
-        ) { innerPadding ->
-            Box(Modifier.fillMaxSize().padding(innerPadding)) {
-                if (wide) {
-                    Row(Modifier.fillMaxSize().testTag("global.shell.wide")) {
-                        Surface(
-                            modifier = Modifier
-                                .width(drawerWidth)
-                                .fillMaxHeight()
-                                .testTag("global.drawer.permanent"),
-                            color = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 1.dp,
-                        ) {
-                            drawerContent { onDrawerOpenChange(false) }
-                        }
-                        Surface(Modifier.weight(1f).fillMaxHeight()) {
-                            content(PaddingValues(0.dp))
-                        }
-                    }
-                } else {
-                    content(PaddingValues(0.dp))
                 }
             }
-        }
-        }
-        if (wide) {
-            shell()
-        } else {
             ModalNavigationDrawer(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 drawerState = drawerState,
+                gesturesEnabled = modalEnabled,
                 drawerContent = {
-                    ModalDrawerSheet(
-                        modifier = Modifier.fillMaxHeight().width(drawerWidth).testTag("global.drawer.modal"),
-                    ) {
-                        drawerContent(::closeDrawer)
+                    if (!wide) {
+                        ModalDrawerSheet(
+                            modifier = Modifier.fillMaxHeight().width(compactWidth)
+                                .testTag("global.drawer.modal"),
+                            drawerContainerColor = palette.surface,
+                        ) {
+                            drawerContent(::closeDrawer)
+                        }
                     }
                 },
-            ) { shell() }
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize().testTag("global.shell"),
+                    contentWindowInsets = windowInsets,
+                    topBar = bar@ {
+                        if (selectedRoute == AppRoutes.CHAT && headerContent != null &&
+                            runtime.mobileagent.feature.chat.shortKeyboardViewport()) return@bar
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().testTag("global.shell.topBar"),
+                            color = headerColor,
+                            contentColor = headerInk,
+                        ) {
+                            Row(
+                                Modifier
+                                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout))
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (wide || (!drawerState.isOpen && !drawerOpen)) {
+                                    when {
+                                        showBack -> IconButton(
+                                            onClick = onBack,
+                                            modifier = Modifier.size(48.dp).testTag("global.shell.navigation.back"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = navigationBackLabel)
+                                        }
+                                        showMenu -> IconButton(
+                                            onClick = { onDrawerOpenChange(true) },
+                                            enabled = modalDrawerEnabled,
+                                            modifier = Modifier.size(48.dp).testTag("global.shell.navigation.menu"),
+                                        ) {
+                                            Icon(Icons.Filled.Menu, contentDescription = compactOpenButtonLabel)
+                                        }
+                                    }
+                                } else if (showBack || showMenu) {
+                                    Box(Modifier.size(48.dp))
+                                }
+                                if (headerContent != null) {
+                                    Box(Modifier.weight(1f)) { headerContent() }
+                                } else Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                                    Text(
+                                        title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = headerInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.semantics { heading() }.testTag("global.shell.title"),
+                                    )
+                                    if (headerSubtitle.isNotBlank()) {
+                                        Text(
+                                            headerSubtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = headerAccent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(Modifier.fillMaxSize().padding(innerPadding)) {
+                        content(PaddingValues(0.dp))
+                    }
+                }
+            }
         }
     }
 }

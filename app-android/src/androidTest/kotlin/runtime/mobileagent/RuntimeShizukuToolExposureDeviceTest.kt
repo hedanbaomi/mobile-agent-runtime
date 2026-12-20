@@ -24,6 +24,9 @@ import runtime.mobileagent.domain.ModelProfile
 import runtime.mobileagent.domain.ModelRole
 import runtime.mobileagent.domain.ProviderProfile
 import runtime.mobileagent.domain.Utc
+import runtime.mobileagent.domain.WorkspaceBackendType
+import runtime.mobileagent.domain.WorkspaceScope
+import runtime.mobileagent.integration.WorkspaceAccessStatus
 import runtime.mobileagent.diagnostics.DiagnosticAuthority
 import runtime.mobileagent.skills.ToolCall
 import runtime.mobileagent.skills.ToolResult
@@ -38,6 +41,8 @@ import runtime.mobileagent.skills.tooling.Connection
  *
  * Ordinary CI devices may skip this optional provider scenario.  A release/device verification
  * run can pass `-e requireShizuku true` to make missing Shizuku authority a hard failure.
+ * On a disposable device, first select an empty MARTest folder in the real picker and pass
+ * `-e shizukuTestFolder MARTest1234abcd`. No folder is inferred from the active channel.
  */
 @RunWith(AndroidJUnit4::class)
 class RuntimeShizukuToolExposureDeviceTest {
@@ -57,13 +62,26 @@ class RuntimeShizukuToolExposureDeviceTest {
         } else {
             assumeTrue("Shizuku is not selected, granted, and connected", ready)
         }
-        val workspace = container.runtimeIntegration.grants.listWorkspaces()
-            .firstOrNull { it.id == SHIZUKU_WORKSPACE_ID && it.enabled && it.readable && it.writable }
+        val label = InstrumentationRegistry.getArguments().getString("shizukuTestFolder")
+        if (label != null) check(requireShizuku && label.matches(Regex("MARTest[0-9a-f]{8}"))) {
+            "Use a dedicated test folder on a disposable device"
+        }
+        // A user-attached directory has an opaque picker id. Never use the first writable
+        // workspace, a different channel, or the full-device grant as a substitute.
+        val workspace = container.runtimeIntegration.workspaceAccessPort.listWorkspaces()
+            .singleOrNull { if (label == null) it.workspaceId == LEGACY_WORKSPACE_ID else it.displayName == label }
+            ?.takeIf {
+                it.authority == Authority.SHIZUKU && it.backendType == WorkspaceBackendType.PRIVILEGED &&
+                    it.scope == WorkspaceScope.SELECTED_DIRECTORY && it.status == WorkspaceAccessStatus.ACTIVE &&
+                    it.readable && it.writable
+            }
         if (requireShizuku) {
-            assertTrue("The Shizuku workspace must be registered", workspace != null)
+            assertTrue("One matching, active Shizuku test directory must be selected", workspace != null)
         } else {
             assumeTrue("The Shizuku workspace is unavailable", workspace != null)
         }
+        val workspaceId = checkNotNull(workspace).workspaceId
+        if (label != null) check(workspaceId.matches(Regex("picker-[0-9a-f]{32}")))
 
         val suffix = UUID.randomUUID().toString().replace("-", "")
         val providerId = "provider.shizuku-e2e.$suffix"
@@ -111,7 +129,7 @@ class RuntimeShizukuToolExposureDeviceTest {
                     grantId = EntityId.random().value,
                     agentId = agentId,
                     capability = capability,
-                    workspaceId = SHIZUKU_WORKSPACE_ID,
+                    workspaceId = workspaceId,
                     lifetime = GrantLifetime.PERSISTENT,
                     policyVersion = policyVersion,
                     createdAt = Utc.nowIso(),
@@ -148,7 +166,7 @@ class RuntimeShizukuToolExposureDeviceTest {
                 ToolCall(
                     "shizuku-file-list-$suffix",
                     "file_list",
-                    """{"workspaceId":"$SHIZUKU_WORKSPACE_ID","maxEntries":64}""",
+                    """{"workspaceId":"$workspaceId","maxEntries":64}""",
                 ),
             )
             assertTrue("file_list unexpectedly requested approval or failed: $entries", entries is ToolResult.Value)
@@ -156,7 +174,7 @@ class RuntimeShizukuToolExposureDeviceTest {
                 ToolCall(
                     "shizuku-write-$suffix",
                     "file_write_text",
-                    """{"workspaceId":"$SHIZUKU_WORKSPACE_ID","relativePath":"$proofPath","text":"$proofText","replace":false}""",
+                    """{"workspaceId":"$workspaceId","relativePath":"$proofPath","text":"$proofText","replace":false}""",
                 ),
             )
             assertTrue("file_write_text unexpectedly requested approval or failed: $written", written is ToolResult.Value)
@@ -165,7 +183,7 @@ class RuntimeShizukuToolExposureDeviceTest {
                 ToolCall(
                     "shizuku-read-$suffix",
                     "file_read_text",
-                    """{"workspaceId":"$SHIZUKU_WORKSPACE_ID","relativePath":"$proofPath","maxBytes":4096}""",
+                    """{"workspaceId":"$workspaceId","relativePath":"$proofPath","maxBytes":4096}""",
                 ),
             )
             assertTrue("file_read_text unexpectedly requested approval or failed: $read", read is ToolResult.Value)
@@ -176,7 +194,7 @@ class RuntimeShizukuToolExposureDeviceTest {
                     ToolCall(
                         "shizuku-delete-$suffix",
                         "file_delete",
-                        """{"workspaceId":"$SHIZUKU_WORKSPACE_ID","relativePath":"$proofPath"}""",
+                        """{"workspaceId":"$workspaceId","relativePath":"$proofPath"}""",
                     ),
                 )
                 assertTrue("file_delete unexpectedly requested approval or failed: $deleted", deleted is ToolResult.Value)
@@ -204,7 +222,7 @@ class RuntimeShizukuToolExposureDeviceTest {
     }
 
     private companion object {
-        const val SHIZUKU_WORKSPACE_ID = "shizuku"
+        const val LEGACY_WORKSPACE_ID = "shizuku"
         val WORKSPACE_CAPABILITIES = listOf(
             CapabilityId(CapabilityId.WORKSPACE_ENUMERATE),
             CapabilityId(CapabilityId.FILE_LIST),

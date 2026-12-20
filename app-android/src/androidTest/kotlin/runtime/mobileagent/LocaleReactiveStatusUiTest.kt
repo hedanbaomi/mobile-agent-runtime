@@ -22,6 +22,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import runtime.mobileagent.feature.chat.ChatScreen
+import runtime.mobileagent.feature.chat.ChatSessionUi
 import runtime.mobileagent.feature.chat.ChatWorkspaceAccessUi
 import runtime.mobileagent.feature.chat.ChatThreadWorkspaceState
 import runtime.mobileagent.feature.chat.ConversationScreen
@@ -33,6 +34,42 @@ import runtime.mobileagent.feature.settings.SettingsUiState
 @RunWith(AndroidJUnit4::class)
 class LocaleReactiveStatusUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test
+    fun contextSheetUsesTheCurrentLanguageAcrossAnInPlaceChange() {
+        val state = mutableStateOf(ChatUiState(language = "zh-CN", selectedAgentId = "travel",
+            agents = listOf(runtime.mobileagent.feature.chat.ChatAgentOptionUi("travel", "Travel"))))
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(state.value.language) {
+                MaterialTheme {
+                    Box(Modifier.width(320.dp).height(640.dp)) { ConversationScreen(state.value) }
+                }
+            }
+        }
+        compose.onNodeWithTag("conversation.context").performClick()
+        compose.onNodeWithText("当前上下文").assertIsDisplayed()
+        compose.runOnIdle { state.value = state.value.copy(language = "en-US") }
+        compose.onNodeWithText("Current context").assertIsDisplayed()
+        compose.onAllNodesWithText("当前上下文").assertCountEquals(0)
+    }
+
+    @Test
+    fun unnamedSidebarSessionLocalizesTheFallbackWhileItsWorkspaceSheetIsOpen() {
+        val state = mutableStateOf(ChatUiState(
+            language = "en-US", sessions = listOf(ChatSessionUi("session", "Example", agentName = "")),
+        ))
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(state.value.language) {
+                MaterialTheme { Box(Modifier.width(320.dp).height(640.dp)) { ChatScreen(state.value) } }
+            }
+        }
+        compose.onNodeWithTag("chat.sidebar.open").performClick()
+        compose.onNodeWithTag("chat.sidebar.sessionWorkspace").performClick()
+        compose.onNodeWithText("Current Agent").assertIsDisplayed()
+        compose.runOnUiThread { state.value = state.value.copy(language = "zh-CN") }
+        compose.onNodeWithText("当前智能体").assertIsDisplayed()
+        compose.onAllNodesWithText("Current Agent").assertCountEquals(0)
+    }
 
     @Test
     fun unconfiguredWorkspaceUpdatesLanguageWithoutRebuildingWorkspaceState() {
@@ -84,12 +121,12 @@ class LocaleReactiveStatusUiTest {
         compose.onNodeWithTag("chat.workspace.open").performClick()
         compose.onNodeWithText("Current workspace: 研究资料", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Permission: Bound", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("The conversation workspace is fixed; changes to the Agent default do not change this conversation.", useUnmergedTree = true)
+        compose.onNodeWithText("This chat keeps its workspace when the default changes.", useUnmergedTree = true)
             .performScrollTo().assertIsDisplayed()
         compose.runOnUiThread { state.value = state.value.copy(language = "zh-CN") }
         compose.onNodeWithText("当前工作区：研究资料", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("权限状态：已绑定", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("会话工作区已固定；Agent 默认值变化不会改动此会话。", useUnmergedTree = true)
+        compose.onNodeWithText("此对话的工作区已固定。更改默认工作区不会影响它。", useUnmergedTree = true)
             .performScrollTo().assertIsDisplayed()
     }
 
@@ -102,6 +139,7 @@ class LocaleReactiveStatusUiTest {
                 MaterialTheme { SettingsScreen(state.value) }
             }
         }
+        compose.onNodeWithTag("settings.open.privacy").performScrollTo().performClick()
         compose.onNodeWithTag("settings.diagnostics.feedback", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Diagnostics enabled.", useUnmergedTree = true).assertIsDisplayed()
         compose.runOnUiThread { state.value = state.value.copy(language = "zh-CN") }

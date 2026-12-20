@@ -484,6 +484,20 @@ class ConversationWorkspaceBindingRepository(
         listOf(sessionId),
     ).singleOrNull()?.toConversationWorkspaceBinding()
 
+    /** Display-only page lookup. It never substitutes an Agent default or supplies execution authority. */
+    fun workspaceIdsForDisplay(sessionIds: Collection<String>): Map<String, String> = buildMap {
+        sessionIds.distinct().chunked(500).forEach { batch ->
+            val marks = batch.joinToString(",") { "?" }
+            db.query(
+                "SELECT session_id,workspace_id,bound_at,revision FROM conversation_workspace_bindings WHERE session_id IN ($marks)",
+                batch,
+            ).forEach { row ->
+                val binding = row.toConversationWorkspaceBinding()
+                put(binding.sessionId, binding.workspaceId)
+            }
+        }
+    }
+
     fun find(sessionId: String): ConversationWorkspaceBinding? = get(sessionId)
 
     fun list(workspaceId: String? = null): List<ConversationWorkspaceBinding> {

@@ -8,7 +8,8 @@
     "runtime.mobileagent.KnowledgeRepositoryScaleDeviceTest",
     "runtime.mobileagent.RetrievalComparisonDeviceTest",
     "runtime.mobileagent.MixedKnowledgeCapacityDeviceTest",
-    "runtime.mobileagent.ChatFramePerformanceDeviceTest"
+    "runtime.mobileagent.ChatFramePerformanceDeviceTest",
+    "runtime.mobileagent.ChatRealtimeScrollDeviceTest"
   ],
   "minimum_api": [
     "runtime.mobileagent.PythonRuntimeDeviceTest",
@@ -122,6 +123,9 @@
       "runtime.mobileagent.ExecutionAuthoritiesTest",
       "runtime.mobileagent.ExecutionAuthoritiesUiTest",
       "runtime.mobileagent.ForegroundImportDeviceTest",
+      "runtime.mobileagent.ConversationExperienceUiTest",
+      "runtime.mobileagent.PhoneSetupExperienceTest",
+      "runtime.mobileagent.SetupSimplicityTest",
       "runtime.mobileagent.GlobalConversationUiTest",
       "runtime.mobileagent.KnowledgeBatchUiDeviceTest",
       "runtime.mobileagent.KnowledgeGoldenCorpusDeviceTest",
@@ -222,11 +226,14 @@
       "runtime.mobileagent.RetrievalComparisonDeviceTest",
       "runtime.mobileagent.MixedKnowledgeCapacityDeviceTest",
       "runtime.mobileagent.ChatFramePerformanceDeviceTest",
+      "runtime.mobileagent.ChatRealtimeScrollDeviceTest",
       "runtime.mobileagent.CrossPageTableDeviceTest",
       "runtime.mobileagent.HostChatTextDeviceTest"
     ]
   },
   "manual_only": {
+    "runtime.mobileagent.ScreenConversationLoopDeviceTest": "Disposable Review emulator with empty app data, explicitly granted Shizuku, requireShizuku=true and measureChatSteps=true. Uses the test window and a loopback SSE responder only.",
+    "runtime.mobileagent.GuidedSetupJourneyDeviceTest": "Requires a disposable emulator with empty app data and freshSetup=true. Creates synthetic provider and agent through the real first-run UI and uses a loopback model.",
     "runtime.mobileagent.OnnxEmbeddingThroughputDeviceTest": "Synthetic real-model performance comparison requires explicit embeddingPerformance=true; separate from functional acceptance.",
     "runtime.mobileagent.KnowledgeLoadDeviceTest": "K06 large-load fixture needs explicit workload, time/memory budget and knowledgeLoad arguments.",
     "runtime.mobileagent.KnowledgeOriginalFailureDeviceTest": "Requires explicitly staged private source PDFs and host-orchestrated restart phase.",

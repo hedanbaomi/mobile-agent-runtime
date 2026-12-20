@@ -35,7 +35,6 @@ import runtime.mobileagent.integration.WorkspaceAccessItem
 import runtime.mobileagent.integration.WorkspaceAccessResult
 import runtime.mobileagent.integration.WorkspaceAccessStatus
 import runtime.mobileagent.skills.tooling.WorkspaceAttachRequest
-import runtime.mobileagent.skills.tooling.WorkspaceBrowseRequest
 import runtime.mobileagent.skills.tooling.WorkspaceDirectoryEntry
 import runtime.mobileagent.skills.tooling.WorkspaceDirectoryHandle
 import runtime.mobileagent.skills.tooling.WorkspaceDirectoryPage
@@ -67,12 +66,14 @@ class WorkspacePickerViewModel(
     private var accumulatedEntries = ArrayList<WorkspaceDirectoryEntry>()
     private var currentDirectoryReadable = false
     private var currentDirectoryWritable = false
-    private val directoryStack = ArrayList<DirectoryLevel>()
+    private val navigation = WorkspacePickerNavigation(port, application.applicationInfo.uid / 100_000)
+    private var directoryStack = emptyList<PickerLevel>()
     private val entryHandles = LinkedHashMap<String, WorkspaceDirectoryEntry>()
     private var target = WorkspacePickerTarget()
     private var targetLabel = "当前目标"
     private var selectedAuthority = Authority.NONE
     private var authorityReady = false
+    private val attaching get() = _state.value.attachPhase == WorkspacePickerAttachPhaseUi.ATTACHING
 
     init {
         refresh()
@@ -113,6 +114,7 @@ class WorkspacePickerViewModel(
     }
 
     fun refresh() {
+        if (attaching) return
         val generation = nextGeneration()
         val recentGeneration = recentsGate.claim()
         browseJob?.cancel()
@@ -127,7 +129,7 @@ class WorkspacePickerViewModel(
             if (!isCurrent(generation)) return@launch
             val authority = loaded.first
             val recent = loaded.second
-            val mode = modeFor(authority)
+            val mode = authority.pickerMode()
             selectedAuthority = authority.selectedAuthority
             authorityReady = authority.ready
             clearDirectoryState()
@@ -175,7 +177,8 @@ class WorkspacePickerViewModel(
     }
 
     /** Explicitly choose the ordinary SAF fallback. */
-    fun chooseSafFallback() {
+    fun chooseSafFallback(): Boolean {
+        if (attaching) return false
         browseJob?.cancel()
         nextGeneration()
         clearDirectoryState()
@@ -191,6 +194,7 @@ class WorkspacePickerViewModel(
             errorMessage = null,
             statusMessage = "请通过系统文件选择器选择工作区。",
         )
+        return true
     }
 
     fun retry() = refresh()
@@ -210,53 +214,47 @@ class WorkspacePickerViewModel(
         }
     }
 
-    fun openLocation(id: String) = openEntry(id)
+    fun openLocation(id: String) {
+        if (_state.value.locations.any { it.id == id && it.enabled }) openEntry(id, storageShortcut = true)
+    }
 
-    fun openEntry(id: String) {
+    fun openEntry(id: String) = openEntry(id, storageShortcut = false)
+
+    private fun openEntry(id: String, storageShortcut: Boolean) {
+        if (attaching) return
         val entry = entryHandles[id] ?: return
         val handle = entry.handle
-        if (entry.type != WorkspaceEntryType.DIRECTORY || handle == null) {
-            showError(WorkspacePickerErrorCodeUi.PERMISSION_DENIED, "该文件夹不可访问。")
-            return
-        }
-        if (entryHandles[id]?.let { it.handle == null || !isReadable(it) } == true) {
+        if (entry.type != WorkspaceEntryType.DIRECTORY || handle == null || !entry.readable) {
             showError(WorkspacePickerErrorCodeUi.PERMISSION_DENIED, "该文件夹不可访问。")
             return
         }
         val authority = selectedAuthority
-        if (!isElevated(authority) || !authorityReady) {
+        if (!authority.isPickerChannel() || !authorityReady) {
             showError(WorkspacePickerErrorCodeUi.AUTHORITY_UNAVAILABLE, "当前增强访问不可用。")
             return
         }
         val generation = nextGeneration()
         browseJob?.cancel()
-        pendingChildLabel = entry.name
+        val parents = directoryStack
         browseJob = browseJobFor(generation) {
-            port.browsePrivileged(
-                authority,
-                WorkspaceBrowseRequest(handle, WorkspacePickerPort.DEFAULT_PAGE_SIZE),
-            )
+            navigation.open(authority, parents, PickerLevel(entry.name, handle), storageShortcut)
         }
     }
 
     fun openBreadcrumb(id: String) {
+        if (attaching) return
         val index = id.removePrefix("depth:").toIntOrNull() ?: return
         if (index !in directoryStack.indices || index == directoryStack.lastIndex) return
         val authority = selectedAuthority
-        if (!isElevated(authority) || !authorityReady) {
+        if (!authority.isPickerChannel() || !authorityReady) {
             showError(WorkspacePickerErrorCodeUi.AUTHORITY_UNAVAILABLE, "当前增强访问不可用。")
             return
         }
         val generation = nextGeneration()
         browseJob?.cancel()
         val level = directoryStack[index]
-        pendingStackIndex = index
-        browseJob = browseJobFor(generation) {
-            port.browsePrivileged(
-                authority,
-                WorkspaceBrowseRequest(level.handle, WorkspacePickerPort.DEFAULT_PAGE_SIZE),
-            )
-        }
+        val parents = directoryStack.take(index)
+        browseJob = browseJobFor(generation) { navigation.open(authority, parents, level) }
     }
 
     fun goParent() {
@@ -272,12 +270,13 @@ class WorkspacePickerViewModel(
      * typed refresh prompt and keeps the entries already shown.
      */
     fun loadMore() {
+        if (attaching) return
         val continuation = currentContinuation ?: return
         if (_state.value.loading || _state.value.loadingMore) return
         if (currentPage == null) return
         val level = directoryStack.lastOrNull() ?: return
         val authority = selectedAuthority
-        if (!isElevated(authority) || !authorityReady) {
+        if (!authority.isPickerChannel() || !authorityReady) {
             showError(WorkspacePickerErrorCodeUi.AUTHORITY_UNAVAILABLE, "当前增强访问不可用。")
             return
         }
@@ -288,10 +287,7 @@ class WorkspacePickerViewModel(
             _state.value = _state.value.copy(loadingMore = true, errorCode = null, errorMessage = null)
             val result = try {
                 withContext(Dispatchers.IO) {
-                    port.browsePrivileged(
-                        authority,
-                        WorkspaceBrowseRequest(expectedHandle, WorkspacePickerPort.DEFAULT_PAGE_SIZE, continuation),
-                    )
+                    navigation.browse(authority, expectedHandle, continuation)
                 }
             } catch (cancelled: CancellationException) {
                 _state.value = _state.value.copy(loadingMore = false)
@@ -307,7 +303,7 @@ class WorkspacePickerViewModel(
                 return@launch
             }
             when (result) {
-                is WorkspaceResult.Success -> applyPage(result.value, generation, append = true)
+                is WorkspaceResult.Success -> applyPage(result.value, append = true)
                 is WorkspaceResult.Failure -> {
                     val code = result.error.toPickerErrorCode()
                     currentContinuation = null
@@ -327,13 +323,14 @@ class WorkspacePickerViewModel(
      * this method; it is wired only to foreground UI actions.
      */
     fun useCurrentDirectory() {
-        if (_state.value.attachPhase == WorkspacePickerAttachPhaseUi.ATTACHING) return
-        if (_state.value.mode != WorkspacePickerModeUi.PRIVILEGED) {
+        val shown = _state.value
+        if (shown.attachPhase == WorkspacePickerAttachPhaseUi.ATTACHING || shown.loading || !shown.canUseCurrentDirectory) return
+        if (shown.mode != WorkspacePickerModeUi.PRIVILEGED) {
             showError(WorkspacePickerErrorCodeUi.AUTHORITY_UNAVAILABLE, "请先连接并选择增强访问。")
             return
         }
         val authority = selectedAuthority
-        if (!isElevated(authority) || !authorityReady) {
+        if (!authority.isPickerChannel() || !authorityReady) {
             showError(WorkspacePickerErrorCodeUi.AUTHORITY_UNAVAILABLE, "当前增强访问不可用。")
             return
         }
@@ -343,7 +340,7 @@ class WorkspacePickerViewModel(
             showError(WorkspacePickerErrorCodeUi.PERMISSION_DENIED, "当前位置不可访问。")
             return
         }
-        attachPrivileged(authority, page.current, pathHintForAttach(level.label))
+        attachPrivileged(authority, page.current, directoryStack.localTitle())
     }
 
     /** Called by the host after the user explicitly selected a SAF tree. */
@@ -357,6 +354,7 @@ class WorkspacePickerViewModel(
     fun openRecent(workspaceId: String) {
         if (workspaceId.isBlank()) return
         if (_state.value.attachPhase == WorkspacePickerAttachPhaseUi.ATTACHING) return
+        val confirmedTarget = target
         val generation = nextGeneration()
         browseJob?.cancel()
         _state.value = _state.value.copy(
@@ -367,7 +365,7 @@ class WorkspacePickerViewModel(
         )
         browseJob = viewModelScope.launch {
             val result = try {
-                withContext(Dispatchers.IO) { port.useRecentWorkspace(workspaceId, target) }
+                withContext(Dispatchers.IO) { port.useRecentWorkspace(workspaceId, confirmedTarget) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: RuntimeException) {
@@ -407,6 +405,7 @@ class WorkspacePickerViewModel(
     }
 
     private fun attachPrivileged(authority: Authority, handle: WorkspaceDirectoryHandle, displayName: String) {
+        val confirmedTarget = target
         val generation = nextGeneration()
         val workspaceId = newWorkspaceId()
         val request = WorkspaceAttachRequest(workspaceId, displayName, handle)
@@ -421,7 +420,7 @@ class WorkspacePickerViewModel(
         browseJob = viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    port.attachPrivilegedDirectory(authority, request, target)
+                    port.attachPrivilegedDirectory(authority, request, confirmedTarget)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -434,6 +433,7 @@ class WorkspacePickerViewModel(
     }
 
     private fun attachSaf(uri: Uri, resultFlags: Int, displayName: String) {
+        val confirmedTarget = target
         val generation = nextGeneration()
         _state.value = _state.value.copy(
             attachPhase = WorkspacePickerAttachPhaseUi.ATTACHING,
@@ -446,7 +446,7 @@ class WorkspacePickerViewModel(
         browseJob = viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    port.attachSaf(uri, resultFlags, target)
+                    port.attachSaf(uri, resultFlags, confirmedTarget)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -558,13 +558,13 @@ class WorkspacePickerViewModel(
 
     private fun browseRoot(generation: Long, authority: Authority) {
         browseJob = browseJobFor(generation) {
-            port.browsePrivilegedRoot(authority, WorkspacePickerPort.DEFAULT_PAGE_SIZE)
+            navigation.root(authority)
         }
     }
 
     private fun browseJobFor(
         generation: Long,
-        operation: suspend () -> WorkspaceResult<WorkspaceDirectoryPage>,
+        operation: suspend () -> WorkspaceResult<PickerDirectory>,
     ): Job = viewModelScope.launch {
         _state.value = _state.value.copy(
             loadPhase = WorkspacePickerLoadPhaseUi.LOADING,
@@ -582,7 +582,10 @@ class WorkspacePickerViewModel(
         }
         if (!isCurrent(generation)) return@launch
         when (result) {
-            is WorkspaceResult.Success -> applyPage(result.value, generation)
+            is WorkspaceResult.Success -> {
+                directoryStack = result.value.trail
+                applyPage(result.value.page)
+            }
             is WorkspaceResult.Failure -> {
                 if (currentPage == null) clearDirectoryState()
                 val code = result.error.toPickerErrorCode()
@@ -597,7 +600,7 @@ class WorkspacePickerViewModel(
         }
     }
 
-    private fun applyPage(page: WorkspaceDirectoryPage, generation: Long, append: Boolean = false) {
+    private fun applyPage(page: WorkspaceDirectoryPage, append: Boolean = false) {
         currentPage = page
         currentContinuation = page.continuation
         val access = runCatching { port.directoryAccess(page) }
@@ -607,18 +610,6 @@ class WorkspacePickerViewModel(
 
         if (!append) {
             accumulatedEntries = ArrayList(page.entries)
-            if (pendingStackIndex != null) {
-                val index = pendingStackIndex!!
-                while (directoryStack.size > index + 1) directoryStack.removeAt(directoryStack.lastIndex)
-                pendingStackIndex = null
-            } else if (pendingChildLabel != null) {
-                directoryStack += DirectoryLevel(pendingChildLabel!!, page.current)
-                pendingChildLabel = null
-            } else if (directoryStack.isEmpty()) {
-                directoryStack += DirectoryLevel("根目录", page.current)
-            } else {
-                directoryStack[directoryStack.lastIndex] = directoryStack.last().copy(handle = page.current)
-            }
         } else {
             // Append only genuinely new names; a retried page must not
             // duplicate entries already shown.
@@ -680,7 +671,7 @@ class WorkspacePickerViewModel(
             // a small set of friendly storage locations.
             entries = if (rootLanding) emptyList() else entryUi,
             locations = locations,
-            listTruncated = page.truncated,
+            listTruncated = page.truncated && !rootLanding,
             canLoadMore = page.continuation != null && !rootLanding,
             currentDirectoryReadable = currentDirectoryReadable,
             currentDirectoryWritable = currentDirectoryWritable,
@@ -697,10 +688,8 @@ class WorkspacePickerViewModel(
         accumulatedEntries = ArrayList()
         currentDirectoryReadable = false
         currentDirectoryWritable = false
-        directoryStack.clear()
+        directoryStack = emptyList()
         entryHandles.clear()
-        pendingChildLabel = null
-        pendingStackIndex = null
     }
 
     private fun showError(
@@ -723,16 +712,6 @@ class WorkspacePickerViewModel(
     }
 
     private fun isCurrent(generation: Long): Boolean = generation == operationGeneration
-
-    private fun modeFor(authority: WorkspacePickerAuthoritySnapshot): WorkspacePickerModeUi = when {
-        authority.selectedAuthority == Authority.NONE -> WorkspacePickerModeUi.SAF_FALLBACK
-        isElevated(authority.selectedAuthority) && authority.ready -> WorkspacePickerModeUi.PRIVILEGED
-        isElevated(authority.selectedAuthority) -> WorkspacePickerModeUi.AUTHORITY_UNAVAILABLE
-        else -> WorkspacePickerModeUi.AUTHORITY_UNAVAILABLE
-    }
-
-    private fun isElevated(authority: Authority): Boolean =
-        authority in setOf(Authority.SHIZUKU, Authority.WIRED_ADB, Authority.ROOT_DIRECT, Authority.SHIZUKU_ROOT)
 
     private fun newWorkspaceId(): String =
         "picker-${UUID.randomUUID().toString().replace("-", "").take(32)}"
@@ -827,28 +806,6 @@ class WorkspacePickerViewModel(
     private fun friendlyLocationLabel(name: String) = WorkspacePickerLocations.label(name)
     private fun isRecommendedPrivilegedRootLocation(name: String) = WorkspacePickerLocations.recommended(name)
     private fun privilegedRootLocationPriority(name: String) = WorkspacePickerLocations.priority(name)
-
-    private fun pathHintForAttach(currentLabel: String): String {
-        val trail = directoryStack.map { it.label }.filter {
-            it.isNotBlank() && it != "根目录" && !it.equals("root", ignoreCase = true)
-        }
-        val joined = trail.joinToString("/")
-        return when {
-            joined.startsWith("/") -> joined
-            joined.isNotBlank() -> "/$joined"
-            else -> currentLabel
-        }
-    }
-
-    private fun isReadable(entry: WorkspaceDirectoryEntry): Boolean = entry.readable && entry.handle != null
-
-    private data class DirectoryLevel(
-        val label: String,
-        val handle: WorkspaceDirectoryHandle,
-    )
-
-    private var pendingChildLabel: String? = null
-    private var pendingStackIndex: Int? = null
 }
 
 /**

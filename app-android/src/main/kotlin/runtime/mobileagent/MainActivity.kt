@@ -8,7 +8,6 @@ import android.content.Context
 import runtime.mobileagent.domain.LocalePreference
 import runtime.mobileagent.ui.ActivityLocaleConfiguration
 import android.os.Bundle
-import android.Manifest
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.content.Intent
@@ -16,7 +15,6 @@ import android.content.ComponentName
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
@@ -106,7 +104,6 @@ class MainActivity : ComponentActivity() {
         if ((application as MobileAgentApp).isHostInitialized) currentUpdates().installationMessage(message)
         else deferredUpdateResult = message
     }
-    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as MobileAgentApp
@@ -142,16 +139,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestNotificationsIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            val preferences = getSharedPreferences("notification-permission", MODE_PRIVATE)
-            if (!preferences.getBoolean("requested", false)) {
-                preferences.edit().putBoolean("requested", true).apply()
-                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
     private var foregroundActive = false
     override fun onStart() {
         super.onStart()
@@ -168,7 +155,6 @@ class MainActivity : ComponentActivity() {
             if (packageManager.canRequestPackageInstalls()) lifecycleScope.launch { openVerifiedUpdateInstaller() }
             else currentUpdates().installationMessage("未允许安装；可在允许后重试。")
         }
-        requestNotificationsIfNeeded()
         // Foreground refresh belongs to the Activity/process lifecycle, not to construction of
         // the announcements screen ViewModel. The coordinator handles single-flight and backoff.
         (application as? MobileAgentApp)?.container?.announcementRefreshCoordinator?.foreground()

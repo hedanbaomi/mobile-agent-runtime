@@ -50,13 +50,11 @@
     <string name="ui_prompt_44ac51fa" formatted="false">Prompt</string>
     <string name="ui_prompt_history_93fee38e" formatted="false">Prompt history</string>
     <string name="ui_prompt_history_s_cb99ff1a">Prompt history (%1$s)</string>
-    <string name="ui_prompt_revision_acf2ff77" formatted="false">Prompt revision</string>
     <string name="ui_quick_file_tool_grant_850a14d4" formatted="false">Quick file tool grant</string>
     <string name="ui_relative_scope_optional_14c79525" formatted="false">Relative scope (optional)</string>
     <string name="ui_remove_this_new_grant_4e106b82" formatted="false">Remove this new grant</string>
     <string name="ui_resource_bindings_14fb156b" formatted="false">Resource bindings</string>
     <string name="ui_resources_ccecd0da" formatted="false">Resources</string>
-    <string name="ui_retrieval_mode_ab73f89a" formatted="false">Retrieval mode</string>
     <string name="ui_retrieval_mode_s_14a0ab5e">Retrieval mode: %1$s</string>
     <string name="ui_revision_s_e36588e9">Revision %1$s</string>
     <string name="ui_save_ec8e6d58" formatted="false">Save</string>
@@ -110,4 +108,11 @@
     <string name="root_workspace_attach" formatted="false">Attach Root directory</string>
     <string name="root_workspace_only">This Agent uses Root workspaces: %1$s. Their permissions are set when attaching each directory.</string>
     <string name="root_workspace_confirm" formatted="false">Confirm directory and selected permissions</string>
+    <string name="agent_setup_no_models">First add a chat model in Providers. Then return here to create an agent.</string>
+    <string name="agent_setup_basics">Choose a name and chat model. Agent mode is fixed after saving.</string>
+    <string name="agent_retrieval_explicit">On request</string>
+    <string name="agent_retrieval_automatic">Automatic</string>
+    <string name="agent_more_models">More models and parameters</string>
+    <string name="agent_less_models">Hide extra models and parameters</string>
+    <string name="agent_setup_prompt">Instructions (optional)</string>
 </resources>

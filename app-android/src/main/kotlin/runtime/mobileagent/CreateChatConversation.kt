@@ -61,15 +61,29 @@ internal fun AppContainer.createChatConversation(
     }
     require(workspace == null || threadWorkspaceRuntimePort.available) { threadWorkspaceRuntimePort.unavailableMessage }
     require(workspace == null || threadWorkspacePort.available) { threadWorkspacePort.unavailableMessage }
-    return CreateConversationUseCase(db, conversations).create(agent.name + " · " + LocalDate.now(), {
-        val frozen = if (threadWorkspaceRuntimePort.available) threadWorkspaceRuntimePort.createSnapshotWithWorkspace(agentId, workspace)
-            else agents.createSnapshot(agentId)
-        require(frozen.agentId == agentId && frozen.id.isNotBlank()) { "Workspace snapshot identity is inconsistent" }
-        frozen
-    }, { frozen -> captureMcpSnapshot(this, frozen.id, agentId) }, { conversation ->
-        if (workspace != null) {
-            val binding = ConversationWorkspaceBinding(conversation.id, workspace, Utc.nowIso(), 1L)
-            require(threadWorkspacePort.bindConversationWorkspace(binding) == binding) { "会话工作区绑定保存返回了不一致的绑定。" }
-        }
-    })
+    return CreateConversationUseCase(db, conversations, disambiguateDefaultTitle = true)
+        .create(defaultConversationTitleBase(agent.name), {
+            val frozen = if (threadWorkspaceRuntimePort.available) threadWorkspaceRuntimePort.createSnapshotWithWorkspace(agentId, workspace)
+                else agents.createSnapshot(agentId)
+            require(frozen.agentId == agentId && frozen.id.isNotBlank()) { "Workspace snapshot identity is inconsistent" }
+            frozen
+        }, { frozen -> captureMcpSnapshot(this, frozen.id, agentId) }, { conversation ->
+            if (workspace != null) {
+                val binding = ConversationWorkspaceBinding(conversation.id, workspace, Utc.nowIso(), 1L)
+                require(threadWorkspacePort.bindConversationWorkspace(binding) == binding) { "会话工作区绑定保存返回了不一致的绑定。" }
+            }
+        })
+}
+
+/** Keep generated default titles within the rename limit even for long Agent names and suffixes. */
+internal fun defaultConversationTitleBase(agentName: String, date: LocalDate = LocalDate.now()): String {
+    val suffix = " · $date"
+    val maxName = (MAX_CHAT_TITLE_LENGTH - suffix.length - 8).coerceAtLeast(1)
+    val trimmed = agentName.trim()
+    val prefix = if (trimmed.length <= maxName) trimmed else {
+        var cut = maxName
+        if (cut > 0 && trimmed[cut - 1].isHighSurrogate()) cut--
+        trimmed.substring(0, cut).trimEnd()
+    }
+    return prefix + suffix
 }

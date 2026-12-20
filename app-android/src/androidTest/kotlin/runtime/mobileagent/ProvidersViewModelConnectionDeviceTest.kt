@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -18,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import runtime.mobileagent.domain.ApiFormat
+import runtime.mobileagent.domain.ContextLimitMode
 import runtime.mobileagent.domain.ModelProfile
 import runtime.mobileagent.domain.ModelRole
 import runtime.mobileagent.domain.ProviderProfile
@@ -99,6 +101,63 @@ class ProvidersViewModelConnectionDeviceTest {
         assertFalse("Changing the port is also a new credential destination", harness.vm.saveDraft(
             draft.copy(baseUrl = "http://192.168.1.20:8081/gateway/v1")))
         assertEquals(saved, harness.vm.providers.single { it.id == provider.id })
+    }
+
+    @Test
+    fun firstModelWithManualWindowReusesCredentialsAndSkipsTheAdapter() {
+        checkFirstModel(ContextLimitMode.MANUAL)
+    }
+
+    @Test
+    fun firstModelWithAutoWindowReusesCredentialsAndOnlyReadsCatalogMetadata() {
+        checkFirstModel(ContextLimitMode.AUTO)
+    }
+
+    private fun checkFirstModel(mode: ContextLimitMode) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        app.ensureHostInitialized()
+        val providerId = UUID.randomUUID().toString()
+        val reference = "fixture-$providerId"
+        val provider = ProviderProfile(providerId, "Test provider", ApiFormat.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", secretRef = reference, revision = 1)
+        app.container.secrets.put(reference, UUID.randomUUID().toString().toCharArray())
+        app.container.profiles.createProvider(provider)
+        val adapterCreations = AtomicInteger()
+        val paidCalls = AtomicInteger()
+        val publicLookups = AtomicInteger()
+        fun unexpectedCall(): Nothing {
+            paidCalls.incrementAndGet()
+            error("Saving the first model must not send a model request")
+        }
+        val vm = ProvidersViewModel(app, ProviderAdapterFactory {
+            adapterCreations.incrementAndGet()
+            object : ModelAdapter by ScriptedAdapter(
+                onTest = { unexpectedCall() },
+                onProbe = { unexpectedCall() },
+                onMetadata = { publicLookups.incrementAndGet(); metadata(it) },
+            ) {
+                override fun stream(request: ModelRequest, secret: CharArray) = unexpectedCall()
+                override suspend fun embed(request: EmbeddingRequest, secret: CharArray) = unexpectedCall()
+            }
+        })
+        assertTrue(vm.models.none { it.providerId == providerId })
+        assertTrue(vm.saveDraft(ProviderDraft(providerId = providerId, name = provider.name,
+            baseUrl = provider.baseUrl, modelId = "sample-chat", capabilities = setOf("stream", "tools"),
+            contextLimitMode = mode, contextLimit = if (mode == ContextLimitMode.MANUAL) "8192" else "")))
+        if (mode == ContextLimitMode.AUTO) {
+            waitUntil(vm) { vm.models.singleOrNull { it.providerId == providerId }?.contextWindowValue == 1000000 }
+        }
+        vm.reload()
+        val added = vm.models.single { it.providerId == providerId }
+        assertEquals("sample-chat", added.modelId)
+        assertEquals(ModelRole.CHAT, added.role)
+        assertTrue("tools" in added.capabilities)
+        assertEquals(reference, vm.providers.single { it.id == providerId }.secretRef)
+        val expectedLookups = if (mode == ContextLimitMode.AUTO) 1 else 0
+        assertEquals(mode, added.contextLimitMode)
+        assertEquals(expectedLookups, adapterCreations.get())
+        assertEquals(expectedLookups, publicLookups.get())
+        assertEquals(0, paidCalls.get())
     }
 
     @Test

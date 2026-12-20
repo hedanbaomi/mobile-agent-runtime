@@ -23,7 +23,7 @@ import runtime.mobileagent.worldBookPreviewUi
 
 @Composable
 internal fun WorldBookChatBar(container: AppContainer, conversationId: String?, streaming: Boolean,
-    refreshTick: Int, chinese: Boolean, onManage: () -> Unit) {
+    chinese: Boolean, onManage: () -> Unit) {
     if (conversationId == null) return
     var config by remember(conversationId) { mutableStateOf<WorldBookConversationConfig?>(null) }
     var books by remember(conversationId) { mutableStateOf<List<WorldBookCardUi>>(emptyList()) }
@@ -33,7 +33,7 @@ internal fun WorldBookChatBar(container: AppContainer, conversationId: String?, 
     var error by remember(conversationId) { mutableStateOf<String?>(null) }
     var refresh by remember(conversationId) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(conversationId, streaming, refreshTick, refresh, chinese) {
+    LaunchedEffect(conversationId, streaming, refresh, chinese) {
         try {
           val loaded = withContext(Dispatchers.IO) {
             val selected = container.worldBooks.conversationConfig(conversationId)
@@ -50,15 +50,15 @@ internal fun WorldBookChatBar(container: AppContainer, conversationId: String?, 
             error = if (chinese) "世界书记录暂时无法读取，请重新打开对话。" else "World book records could not be loaded. Reopen the chat."
         }
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         TextButton(onClick = { bindingOpen = true }, enabled = config != null && !streaming,
-            modifier = Modifier.testTag("worldbook-chat-bind")) {
+            modifier = Modifier.fillMaxWidth().testTag("worldbook-chat-bind")) {
             Text(if (chinese) "世界书 ${config?.bookIds?.size ?: 0}" else "World books ${config?.bookIds?.size ?: 0}")
         }
-        TextButton(onClick = { receiptOpen = true }, enabled = preview != null, modifier = Modifier.testTag("worldbook-chat-receipt")) {
+        TextButton(onClick = { receiptOpen = true }, enabled = preview != null, modifier = Modifier.fillMaxWidth().testTag("worldbook-chat-receipt")) {
             Text(if (chinese) "本轮使用情况" else "Run details")
         }
-        TextButton(onClick = onManage, modifier = Modifier.testTag("worldbook-chat-manage")) {
+        TextButton(onClick = onManage, modifier = Modifier.fillMaxWidth().testTag("worldbook-chat-manage")) {
             Text(if (chinese) "管理" else "Manage")
         }
     }

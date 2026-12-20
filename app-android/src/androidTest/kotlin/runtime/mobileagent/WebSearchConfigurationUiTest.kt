@@ -43,6 +43,7 @@ class WebSearchConfigurationUiTest {
                 }
             }
         }
+        compose.onNodeWithTag("settings.open.search").performScrollTo().performClick()
         compose.onNodeWithTag("settings.web_search.key").performScrollTo().performTextInput("discarded-draft")
         compose.onNodeWithText("Brave").performScrollTo().performClick()
         compose.onNodeWithTag("settings.web_search.provider.tavily").performClick()

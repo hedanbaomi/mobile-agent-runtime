@@ -37,9 +37,7 @@ class ScreenActionToolExecutor(
     private val followUp = observation?.let { ScreenFollowUpRead(it, admittedObservation) }
     private val calls = ConcurrentHashMap<String, Bound>()
     @Volatile private var closed = false
-    override val specs = if (admitted == null || admittedAuthority == null) emptyList() else listOf(
-        ToolSpec("device_act", DESCRIPTION, SCHEMA, "device.interact", true),
-    )
+    override val specs = if (admitted == null || admittedAuthority == null) emptyList() else listOf(actionSpec)
 
     override suspend fun invoke(call: ToolCall): ToolResult {
         if (specs.none { it.name == call.name } || call.callId.length !in 1..256) return ToolResult.Invalid("SCREEN_ACTION_UNAVAILABLE")
@@ -211,7 +209,8 @@ class ScreenActionToolExecutor(
         private const val OBSERVE_UNAVAILABLE = "{\"status\":\"unavailable\",\"reason\":\"SCREEN_ACTION_OBSERVE_UNAVAILABLE\"}"
         private val ARGUMENTS = setOf("observation_id", "action", "node_index", "text", "observe_after")
         private fun unknown() = ToolResult.UnknownOutcome("SCREEN_ACTION_OUTCOME_UNKNOWN")
-        private const val DESCRIPTION = "Act on the latest stable device_observe result: click, long-click, set text, scroll, or navigate back/home/recents. Requires optional action consent and the selected ADB authority. Use a listed node action. Each observation allows one action. Prefer the optional observe_after object over a separate device_observe/device_wait_for round: an empty object captures one fresh observation, while package_name and/or text waits (timeout_ms, default 5000) for a new stable screen that matches. An accepted action does not prove a later screen transition finished; matched is true only when the requested condition was actually observed, and a performed action with a timeout, unavailable or withheld observation is still performed. Never automatically retry an unknown outcome."
-        private const val SCHEMA = """{"type":"object","additionalProperties":false,"required":["observation_id","action"],"properties":{"observation_id":{"type":"string"},"action":{"type":"string","enum":["click","long_click","set_text","scroll_forward","scroll_backward","back","home","recents"]},"node_index":{"type":"integer","minimum":0,"maximum":159},"text":{"type":"string","maxLength":2000},"observe_after":{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200},"text":{"type":"string","minLength":1,"maxLength":200},"timeout_ms":{"type":"integer","minimum":1,"maximum":10000}}}}}"""
+        private const val DESCRIPTION = "Requires action consent and selected ADB authority. Use the latest stable observation_id once, with listed node actions only. Prefer observe_after.compact=true for follow-up. Nodes inherit node_defaults if present. Empty or compact-only options read once. Add text, package_name or timeout_ms (default 5000) to wait for a fresh stable match. Reuse returned observation_id and node indexes directly. Only matched=true proves a match. A performed action stands even if the read fails. Never retry an unknown outcome automatically."
+        private const val SCHEMA = """{"type":"object","additionalProperties":false,"required":["observation_id","action"],"properties":{"observation_id":{"type":"string"},"action":{"type":"string","enum":["click","long_click","set_text","scroll_forward","scroll_backward","back","home","recents"]},"node_index":{"type":"integer","minimum":0,"maximum":159},"text":{"type":"string","maxLength":2000},"observe_after":{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200},"text":{"type":"string","minLength":1,"maxLength":200},"timeout_ms":{"type":"integer","minimum":1,"maximum":10000},"compact":{"type":"boolean"}}}}}"""
+        internal val actionSpec = ToolSpec("device_act", DESCRIPTION, SCHEMA, "device.interact", true)
     }
 }

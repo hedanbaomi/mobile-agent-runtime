@@ -25,6 +25,8 @@ internal class WorldBookLoopback(
     val port = server.localPort
     val requests = CopyOnWriteArrayList<JsonObject>()
     @Volatile var beforeReply: () -> Unit = {}
+    // Optional deterministic Chat Completions script. Do not log request bodies or credentials.
+    @Volatile var nextChatTool: ((JsonObject, Int) -> ToolCall?)? = null
     private val closed = AtomicBoolean()
     private val active = AtomicReference<Socket?>()
     private val failure = AtomicReference<Throwable?>()
@@ -53,7 +55,7 @@ internal class WorldBookLoopback(
                 val request = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
                 requests.add(request); check(requests.size <= 10)
                 beforeReply()
-                val response = response(request).toByteArray(Charsets.UTF_8)
+                val response = response(request, length).toByteArray(Charsets.UTF_8)
                 connection.getOutputStream().apply {
                     write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${response.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
                     write(response); flush()
@@ -63,13 +65,15 @@ internal class WorldBookLoopback(
         }
     }
 
-    private fun response(request: JsonObject): String {
-        val callTool = tools && requests.size == 1
+    private fun response(request: JsonObject, length: Int): String {
+        val scripted = nextChatTool
+        val next = if (scripted == null) toolCall.takeIf { tools && requests.size == 1 }
+            else scripted(request, length)
         if (format != ApiFormat.OPENAI_COMPATIBLE) {
-            val event = if (callTool) buildJsonObject {
+            val event = if (next != null) buildJsonObject {
                 put("type", "response.function_call_arguments.done")
-                put("item_id", "fc_fixture"); put("call_id", toolCall.callId)
-                put("name", toolCall.name); put("arguments", toolCall.argumentsJson)
+                put("item_id", "fc_fixture"); put("call_id", next.callId)
+                put("name", next.name); put("arguments", next.argumentsJson)
             } else buildJsonObject { put("type", "response.output_text.delta"); put("delta", "fixture reply") }
             return "data: $event\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
         }
@@ -78,11 +82,11 @@ internal class WorldBookLoopback(
         val text = if (summary) """{"goals":["continue"],"constraints":[],"decisions":[],"pending":[],"results":["earlier replies retained"]}""" else "fixture reply"
         val chunk = buildJsonObject { put("choices", buildJsonArray { add(buildJsonObject {
             put("delta", buildJsonObject {
-                if (callTool) put("tool_calls", buildJsonArray { add(buildJsonObject {
-                    put("index", 0); put("id", toolCall.callId); put("type", "function")
-                    put("function", buildJsonObject { put("name", toolCall.name); put("arguments", toolCall.argumentsJson) })
+                if (next != null) put("tool_calls", buildJsonArray { add(buildJsonObject {
+                    put("index", 0); put("id", next.callId); put("type", "function")
+                    put("function", buildJsonObject { put("name", next.name); put("arguments", next.argumentsJson) })
                 }) }) else put("content", text)
-            }); put("finish_reason", if (callTool) "tool_calls" else "stop")
+            }); put("finish_reason", if (next != null) "tool_calls" else "stop")
         }) }) }
         return "data: $chunk\n\ndata: [DONE]\n\n"
     }

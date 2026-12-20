@@ -3,6 +3,8 @@
 
 package runtime.mobileagent
 
+import android.app.Notification
+import android.app.NotificationManager
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
@@ -82,6 +84,38 @@ class ChatRunOwnershipDeviceTest {
         val vm = viewModel(app, a, execution)
         main { vm.input("Wait for approval"); vm.send() }
         await { vm.state.value.pendingTool?.id == "approval-A" }
+        main {
+            val original = requireNotNull(vm.state.value.pendingTool)
+            val lookalike = with(original) {
+                runtime.mobileagent.feature.chat.ChatToolApprovalUi(
+                    id, name, summary, confirmationRequired, externalEffect, command,
+                    cwd, authority, dangerousMode, highRisk, phone,
+                )
+            }
+            vm.answerDisplayedTool(lookalike, approved = true)
+            assertSame("An equal-looking stale prompt cannot answer the live request",
+                original, vm.state.value.pendingTool)
+        }
+        // Optional real notification inspection. The harness must have already enabled
+        // notifications on its disposable target. Never grant privileges from the test.
+        val checkNotice = InstrumentationRegistry.getArguments().getString("checkTaskNotification") == "true"
+        fun currentNotice() = app.getSystemService(NotificationManager::class.java).activeNotifications
+            .firstOrNull { it.notification.channelId == "chat-run" }?.notification
+        fun noticeText() = currentNotice()?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val confirmationText = app.hostChatText(R.string.task_notifications_waiting)
+        val pendingCheck = if (checkNotice) runCatching {
+            val began = android.os.SystemClock.elapsedRealtime()
+            await { noticeText() == confirmationText }
+            InstrumentationRegistry.getInstrumentation().sendStatus(0, android.os.Bundle().apply {
+                putLong("pendingNotificationMs", android.os.SystemClock.elapsedRealtime() - began)
+            })
+            val shown = requireNotNull(currentNotice())
+            assertEquals("Agent Runtime", shown.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+            assertEquals(Notification.VISIBILITY_PRIVATE, shown.visibility)
+            assertTrue(shown.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            assertTrue(shown.actions.isNullOrEmpty())
+            assertNotNull(shown.contentIntent)
+        } else null
         deadline.complete(Unit)
         await { !vm.state.value.streaming }
         main { vm.selectSession(b); vm.input("B approval draft") }
@@ -89,6 +123,10 @@ class ChatRunOwnershipDeviceTest {
         val selected = vm.state.value
         assertTrue(approvalReturned.await(15, TimeUnit.SECONDS))
         assertEquals(false, decision.get())
+        val resolvedCheck = if (checkNotice) runCatching {
+            val runningText = app.hostChatText(R.string.task_notifications_running)
+            await { noticeText() == runningText }
+        } else null
         resume.complete(Unit)
         await { app.container.runs.list(a).single().finishedAt != null }
         main { }
@@ -98,6 +136,9 @@ class ChatRunOwnershipDeviceTest {
         val invocation = app.container.runs.invocations(app.container.runs.list(a).single().runId).single()
         assertEquals("CANCELLED", invocation.state)
         assertEquals("DENIED", invocation.permissionDecision)
+        pendingCheck?.getOrThrow()
+        resolvedCheck?.getOrThrow()
+        if (checkNotice) await { currentNotice() == null }
     }
 
     @Test fun lateRequestErrorApprovalAndCleanupCannotOverwriteSelectedConversation() = fixture { app, a, b ->

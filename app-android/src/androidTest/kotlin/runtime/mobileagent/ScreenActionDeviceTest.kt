@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.Assert.*
@@ -71,26 +72,27 @@ class ScreenActionDeviceTest {
                 }
             }
         }
-        executor = ScreenActionToolExecutor(registry,
-            { if (realAuthority) integration.screenActionAuthority() else ScreenActionAuthority(Authority.SHIZUKU, 1) }, { true })
         instrumentation.context.startActivity(Intent().setComponent(ComponentName(fixturePackage,
             ScreenActionFixtureActivity::class.java.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         observe()
+        // Bind to the connected fixture only after the new target window is readable.
+        executor = ScreenActionToolExecutor(registry,
+            { if (realAuthority) integration.screenActionAuthority() else ScreenActionAuthority(Authority.SHIZUKU, 1) }, { true })
     }
 
-    @After fun stop() = runBlocking {
+    @After fun stop(): Unit = runBlocking {
         if (!restore) return@runBlocking
-        if (::executor.isInitialized) executor.close()
-        previousAuthority?.let {
-            integration.setUserIntent(Authority.SHIZUKU, it.shizuku.userIntent == AuthorityUserIntent.SHIZUKU)
-            integration.selectAuthority(it.selectedAuthority)
-        }
-        registry.setActionsAllowed(previousAccess.actionsAllowed); registry.setConsent(previousAccess.consent)
-        automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_SECURE_SETTINGS)
-        try {
-            Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, previousServices)
-            Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, previousEnabled)
-        } finally { automation.dropShellPermissionIdentity() }
+        restore = false
+        restoreScreenFixture(
+            { if (::executor.isInitialized) executor.close() },
+            { previousAuthority?.let {
+                integration.setUserIntent(Authority.SHIZUKU, it.shizuku.userIntent == AuthorityUserIntent.SHIZUKU)
+            } },
+            { previousAuthority?.let { integration.selectAuthority(it.selectedAuthority) } },
+            { check(registry.setConsent(previousAccess.consent)) },
+            { check(registry.setActionsAllowed(previousAccess.actionsAllowed)) },
+            { restoreServiceSelection(automation, context, previousServices, previousEnabled) },
+        )
     }
 
     private suspend fun observe(predicate: (ScreenSnapshot) -> Boolean = { true }): ScreenSnapshot {
@@ -187,7 +189,7 @@ class ScreenActionDeviceTest {
     @Test fun observeAfterFoldsTheFollowUpReadIntoTheSameActionCall(): Unit = runBlocking {
         val before = observe { s -> s.nodes.any { it.text == "clicks=0 longs=0" } }
         val click = call(before, "click", before.nodes.first { it.description == "tap-target" },
-            observeAfter = buildJsonObject { put("text", "clicks=1 longs=0"); put("timeout_ms", 5000) })
+            observeAfter = buildJsonObject { put("text", "clicks=1 longs=0"); put("timeout_ms", 5000); put("compact", true) })
         assertEquals(ToolResult.NeedsApproval, executor.invoke(click))
         val result = executor.approve(click.callId)
         assertTrue(result.toString(), result is ToolResult.Value)
@@ -198,6 +200,7 @@ class ScreenActionDeviceTest {
         assertNotNull(observed)
         assertEquals("observed", observed!!["status"]?.jsonPrimitive?.content)
         assertEquals(true, observed["matched"]?.jsonPrimitive?.boolean)
+        assertNotNull(observed["node_defaults"])
         val nodes = observed["nodes"] as JsonArray
         assertTrue(nodes.any { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull == "clicks=1 longs=0" })
         // The returned handle is directly actionable: no separate observation round is needed.
@@ -210,6 +213,71 @@ class ScreenActionDeviceTest {
         assertEquals(ToolResult.NeedsApproval, executor.invoke(next))
         assertTrue(executor.approve(next.callId) is ToolResult.Value)
         observe { s -> s.nodes.any { it.text == "clicks=2 longs=0" } }
+    }
+
+    /** Same test APK can drive both builds. Only the first target comes from a separate read. */
+    @Test fun measureChainedObserveAfterLatency(): Unit = runBlocking {
+        var reads = 0
+        val countingPort = object : ScreenObservationPort by registry {
+            override suspend fun capture(expectedPackage: String?): ScreenSnapshot {
+                reads++
+                return registry.capture(expectedPackage)
+            }
+        }
+        executor.close()
+        executor = ScreenActionToolExecutor(registry,
+            { if (realAuthority) integration.screenActionAuthority() else ScreenActionAuthority(Authority.SHIZUKU, 1) },
+            { true }, countingPort)
+        val first = observe { s -> s.nodes.any { it.text == "clicks=0 longs=0" } }
+        var handle = requireNotNull(first.observationId)
+        var target = first.nodes.single { it.description == "tap-target" }.index
+        var sequence = first.sequence
+        val elapsed = mutableListOf<Long>()
+        val captures = mutableListOf<Int>()
+        val warmup = 3
+        val total = warmup + 20
+        repeat(total) { iteration ->
+            val expected = "clicks=${iteration + 1} longs=0"
+            val request = ToolCall("chain-$iteration", "device_act", buildJsonObject {
+                put("observation_id", handle); put("action", "click"); put("node_index", target)
+                putJsonObject("observe_after") {
+                    put("package_name", fixturePackage); put("text", expected); put("timeout_ms", 5000)
+                }
+            }.toString())
+            val before = reads
+            val started = SystemClock.elapsedRealtimeNanos()
+            assertEquals(ToolResult.NeedsApproval, executor.invoke(request))
+            val result = executor.approve(request.callId)
+            assertTrue(result is ToolResult.Value)
+            val root = Json.parseToJsonElement((result as ToolResult.Value).json).jsonObject
+            assertEquals("performed", root.getValue("status").jsonPrimitive.content)
+            assertTrue(root.getValue("action_confirmed").jsonPrimitive.boolean)
+            val observed = root.getValue("observation").jsonObject
+            assertEquals("observed", observed.getValue("status").jsonPrimitive.content)
+            assertTrue(observed.getValue("stable").jsonPrimitive.boolean)
+            assertTrue(observed.getValue("matched").jsonPrimitive.boolean)
+            val nextSequence = observed.getValue("sequence").jsonPrimitive.long
+            assertTrue(nextSequence > sequence)
+            sequence = nextSequence
+            val nextHandle = observed.getValue("observation_id").jsonPrimitive.content
+            assertNotEquals(handle, nextHandle)
+            handle = nextHandle
+            val nodes = observed.getValue("nodes").jsonArray
+            assertTrue(nodes.any { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull == expected })
+            target = nodes.single { it.jsonObject["description"]?.jsonPrimitive?.contentOrNull == "tap-target" }
+                .jsonObject.getValue("index").jsonPrimitive.int
+            if (iteration >= warmup) {
+                elapsed += (SystemClock.elapsedRealtimeNanos() - started) / 1000
+                captures += reads - before
+            }
+        }
+        observe { s -> s.nodes.any { it.text == "clicks=$total longs=0" } }
+        Log.i("ScreenActionBenchmark", buildJsonObject {
+            put("api", Build.VERSION.SDK_INT); put("verified_clicks", total); put("warmup", warmup)
+            put("authority_mode", if (realAuthority) "production_shizuku" else "fixture")
+            putJsonArray("chained_us") { elapsed.forEach { add(JsonPrimitive(it)) } }
+            putJsonArray("captures") { captures.forEach { add(JsonPrimitive(it)) } }
+        }.toString())
     }
 
     @Test fun compareAcknowledgedClicksWithLocalShellInput() = runBlocking {
@@ -245,5 +313,42 @@ class ScreenActionDeviceTest {
         }.toString()
         Log.i("ScreenActionBenchmark", json)
         assertEquals(24, expectedClicks)
+    }
+}
+
+/** Restore every independent setting even if a previous cleanup failed, then report all failures. */
+internal suspend fun restoreScreenFixture(vararg steps: suspend () -> Unit) {
+    val failures = mutableListOf<Throwable>()
+    for (step in steps) {
+        try { step() } catch (failure: Throwable) { failures += failure }
+    }
+    if (failures.isNotEmpty()) {
+        val first = failures.first()
+        failures.drop(1).filterNot { it === first }.forEach(first::addSuppressed)
+        throw first
+    }
+}
+
+internal suspend fun restoreServiceSelection(
+    automation: UiAutomation,
+    context: android.content.Context,
+    services: String?,
+    enabled: Int,
+) {
+    val resolver = context.contentResolver
+    automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_SECURE_SETTINGS)
+    try {
+        restoreScreenFixture(
+            { check(Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, services)) },
+            { check(Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, enabled)) },
+        )
+    } finally { automation.dropShellPermissionIdentity() }
+    // Secure settings writes complete before Android delivers onUnbind. If the previous
+    // fixture was still attached, a subsequent test could admit its revision and correctly
+    // get ACCESS_CHANGED when the replacement service finally connected. No action is retried.
+    val component = ComponentName(context, ScreenObservationService::class.java)
+    val previouslySelected = services.orEmpty().split(':').any { ComponentName.unflattenFromString(it) == component }
+    if (enabled == 0 || !previouslySelected) {
+        withTimeout(10_000) { ScreenObservationRegistry.get(context).access.first { !it.connected } }
     }
 }

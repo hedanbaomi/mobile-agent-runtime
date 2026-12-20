@@ -266,13 +266,18 @@ class AgentDeviceAccessDeviceTest {
                 }
                 override suspend fun cancel(requestId: String) = true
             }
-            val oldAuthority = replace(runtime, "authorityManager", authority)
-            val oldDanger = replace(runtime, "dangerousModeManager", danger)
-            val oldBackends = replace(runtime, "shellBackends", linkedMapOf(Authority.SHIZUKU to backend))
-            try { block(runtime, authority, danger, requests) } finally {
-                replace(runtime, "shellBackends", oldBackends)
-                replace(runtime, "dangerousModeManager", oldDanger)
-                replace(runtime, "authorityManager", oldAuthority)
+            // The factory now reads these fields from its per-run assembly. Install the
+            // recording transport first and restore it last, including partial setup failures.
+            val assembly = runtime.javaClass.getDeclaredField("runToolAssembly").run {
+                isAccessible = true
+                requireNotNull(get(runtime))
+            }
+            withReplacement(assembly, "shellBackends", mapOf(Authority.SHIZUKU to backend)) {
+                withReplacement(assembly, "authorityManager", authority) {
+                    withReplacement(assembly, "dangerousModeManager", danger) {
+                        block(runtime, authority, danger, requests)
+                    }
+                }
             }
         }
     }
@@ -293,6 +298,10 @@ class AgentDeviceAccessDeviceTest {
     }
 
     companion object {
+        private suspend fun withReplacement(target: Any, field: String, value: Any, block: suspend () -> Unit) {
+            val original = replace(target, field, value)
+            try { block() } finally { replace(target, field, original) }
+        }
         private fun replace(target: Any, field: String, value: Any?): Any? = target.javaClass.getDeclaredField(field).let {
             it.isAccessible = true
             val old = it.get(target)

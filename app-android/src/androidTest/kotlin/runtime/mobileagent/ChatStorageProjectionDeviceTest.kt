@@ -28,7 +28,7 @@ class ChatStorageProjectionDeviceTest {
         app.ensureHostInitialized()
         val c = app.container
         val id = "storage-${UUID.randomUUID()}"
-        c.profiles.createProvider(ProviderProfile(id, "Synthetic", ApiFormat.OPENAI_COMPATIBLE,
+        c.profiles.createProvider(ProviderProfile(id, "Synthetic provider", ApiFormat.OPENAI_COMPATIBLE,
             "https://example.invalid/v1", secretRef = "absent-$id", revision = 1))
         c.profiles.createModel(ModelProfile("model-$id", id, ModelRole.CHAT, "synthetic", setOf("stream"),
             contextLimit = 32768, outputLimit = 256, revision = 1))
@@ -51,6 +51,175 @@ class ChatStorageProjectionDeviceTest {
         lateinit var vm: ChatViewModel
         instrumentation.runOnMainSync { vm = ChatViewModel(app, handle); store.put("chat", vm) }
         try { block(vm) } finally { instrumentation.runOnMainSync { store.clear() } }
+    }
+
+    @Test fun contextReadsTheFrozenModelWithoutFallingBackToEditedSettings() {
+        val (app, ids) = fixture()
+        val c = app.container
+        val snapshot = c.agents.resolveSnapshot(requireNotNull(c.conversations.get(ids.first())).snapshotId)
+        val agent = snapshot.snapshot.agentId
+        val before = "synthetic · Synthetic provider"
+        assertEquals(before, c.readChatContextModel(ids.first(), agent))
+        val model = snapshot.chatModel
+        c.profiles.updateModel(model.copy(modelId = "new-model", revision = model.revision + 1))
+        assertEquals(before, c.readChatContextModel(ids.first(), agent))
+        assertEquals("new-model · Synthetic provider", c.readChatContextModel(null, agent))
+        assertNull(c.readChatContextModel(ids.first(), "other"))
+        assertNull(c.readChatContextModel("missing-session", agent))
+        assertNull(c.readChatContextModel(null, null))
+    }
+
+    @Test fun creatingTwoChatsForAnAgentOnTheSameDayDistinguishesTheirDefaultTitles() {
+        val (app, ids) = fixture()
+        val container = app.container
+        val agent = requireNotNull(container.agents.getSnapshot(requireNotNull(container.conversations.get(ids[0])).snapshotId))
+        val first = container.createChatConversation(agent.agentId)
+        val second = container.createChatConversation(agent.agentId)
+        assertNotEquals(first.title, second.title)
+        assertEquals(first.title, container.conversations.get(first.id)?.title)
+        assertEquals(agent.agentId, container.agents.getSnapshot(second.snapshotId)?.agentId)
+        assertTrue(container.conversations.messages(first.id).isEmpty())
+    }
+
+    @Test fun olderTitleMatchesHaveTheirOwnCursorAndCanBeRenamedAndOpenedWithoutLosingDrafts() {
+        val (app, ids) = fixture()
+        val c = app.container
+        val snapshot = requireNotNull(c.conversations.get(ids[0])).snapshotId
+        val prefix = "older-${UUID.randomUUID()}"
+        val query = "周末%_ $prefix"
+        val last = c.db.transaction {
+            List(117) { index ->
+                val id = "$prefix-${index.toString().padStart(3, '0')}"
+                c.conversations.create(snapshot, if (index < 61) "Synthetic" else "$query $index",
+                    id, "2001-02-03T04:05:06Z").id
+            }
+        }
+        assertTrue(c.conversations.setArchived(last.last(), true))
+        withVm(app, SavedStateHandle(mapOf("chat.selectedSessionId" to ids.first()))) { vm ->
+            await { !vm.state.value.loading && vm.state.value.hasMoreSessions }
+            val firstPage = vm.state.value.sessions
+            assertTrue(firstPage.none { it.title.contains(query) })
+            instrumentation.runOnMainSync {
+                vm.input("draft before search")
+                vm.titleSearch.search("not the final term")
+                vm.titleSearch.search(query)
+            }
+            await { !vm.titleSearch.result.loading && vm.titleSearch.result.more }
+            assertEquals(last.subList(61, 111), vm.titleSearch.result.sessions.map { it.id })
+            instrumentation.runOnMainSync { vm.titleSearch.loadMore(); vm.titleSearch.loadMore() }
+            await { !vm.titleSearch.result.loading && !vm.titleSearch.result.more }
+            assertEquals(last.subList(61, 116), vm.titleSearch.result.sessions.map { it.id })
+            assertEquals(firstPage, vm.state.value.sessions)
+            assertTrue(vm.titleSearch.result.sessions.all { it.workspaceUnbound })
+            val archived = last[64]
+            instrumentation.runOnMainSync {
+                // Simulate a live stream that must not be torn down to reload a different row.
+                vm.state.value = vm.state.value.copy(streaming = true)
+                vm.sessionAction(archived, runtime.mobileagent.feature.chat.SessionAction.ARCHIVE)
+                assertTrue(vm.state.value.streaming)
+                assertTrue(vm.state.value.archivedSessions.any { it.id == archived })
+                assertTrue(vm.titleSearch.result.loading)
+            }
+            await { !vm.titleSearch.result.loading && vm.titleSearch.result.more }
+            instrumentation.runOnMainSync { vm.titleSearch.loadMore() }
+            await { !vm.titleSearch.result.loading && !vm.titleSearch.result.more }
+            assertEquals(last.subList(61, 116) - archived, vm.titleSearch.result.sessions.map { it.id })
+            instrumentation.runOnMainSync { vm.state.value = vm.state.value.copy(streaming = false) }
+            val found = last[115]
+            instrumentation.runOnMainSync {
+                vm.sessionAction(found, runtime.mobileagent.feature.chat.SessionAction.RENAME)
+                assertEquals(found, vm.titleEditor.draft?.sessionId)
+                vm.titleEditor.change("Renamed $prefix")
+                vm.titleEditor.confirm()
+            }
+            await { vm.titleEditor.draft == null && !vm.titleSearch.result.loading }
+            assertEquals("Renamed $prefix", c.conversations.get(found)?.title)
+            assertEquals(ids.first(), vm.state.value.selectedSessionId)
+            assertEquals("draft before search", vm.state.value.input)
+            instrumentation.runOnMainSync { vm.titleSearch.search("Renamed $prefix") }
+            await { vm.titleSearch.result.sessions.singleOrNull()?.id == found }
+            instrumentation.runOnMainSync { vm.selectSession(found); vm.titleSearch.search("") }
+            await { !vm.state.value.loading && vm.state.value.selectedSessionId == found }
+            assertTrue(vm.titleSearch.result.sessions.isEmpty())
+            assertEquals(c.agents.getSnapshot(snapshot)?.agentId, vm.state.value.selectedAgentId)
+            instrumentation.runOnMainSync { vm.selectSession(ids.first()) }
+            await { !vm.state.value.loading && vm.state.value.input == "draft before search" }
+        }
+    }
+
+    @Test fun reloadRefreshesActiveOlderTitleSearchAndClearsWhenNoMorePages() {
+        val (app, ids) = fixture()
+        val c = app.container
+        val firstConv = requireNotNull(c.conversations.get(ids[0]))
+        val snapshot = firstConv.snapshotId
+        val agentId = requireNotNull(c.agents.getSnapshot(snapshot)).agentId
+        val prefix = "reload-search-${UUID.randomUUID()}"
+        val query = "ReloadMatch $prefix"
+        val createdIds = c.db.transaction {
+            List(58) { index ->
+                val id = "$prefix-${index.toString().padStart(3, '0')}"
+                c.conversations.create(
+                    snapshot,
+                    if (index < 53) "Filler $prefix $index" else "$query $index",
+                    id,
+                    "2001-02-03T04:05:06Z",
+                ).id
+            }
+        }
+        val archivedPreExisting = mutableListOf<String>()
+        val store = ViewModelStore()
+        lateinit var vm: ChatViewModel
+        try {
+            instrumentation.runOnMainSync {
+                vm = ChatViewModel(
+                    app,
+                    SavedStateHandle(mapOf("chat.selectedSessionId" to ids.first())),
+                    ChatRunExecution(),
+                    Dispatchers.Unconfined,
+                )
+                store.put("chat", vm)
+            }
+            await { !vm.state.value.loading && vm.state.value.hasMoreSessions }
+            val expectedBefore = createdIds.subList(53, 58)
+            instrumentation.runOnMainSync { vm.titleSearch.search(query) }
+            await { !vm.titleSearch.result.loading && vm.titleSearch.result.sessions.map { it.id } == expectedBefore }
+            assertTrue(vm.titleSearch.result.sessions.all { it.agentName == "Synthetic" })
+
+            // Rename agent and archive one older match, then fast-reload without any Compose effect.
+            val currentAgent = requireNotNull(c.agents.get(agentId))
+            c.agents.saveWithPrompt(currentAgent.copy(name = "Updated Agent"), "Synthetic")
+            val archivedMatch = expectedBefore.first()
+            assertTrue(c.conversations.setArchived(archivedMatch, true))
+            instrumentation.runOnMainSync { vm.reload() }
+            val expectedAfter = expectedBefore.drop(1)
+            await {
+                !vm.state.value.loading &&
+                    !vm.titleSearch.result.loading &&
+                    vm.titleSearch.result.sessions.map { it.id } == expectedAfter &&
+                    vm.titleSearch.result.sessions.all { it.agentName == "Updated Agent" }
+            }
+
+            // Archive enough active rows so activeSessionCursor becomes null; reload must clear titleSearch.
+            val keep = setOf(ids.first())
+            c.conversations.listActive().forEach { row ->
+                if (row.id !in keep) {
+                    if (c.conversations.setArchived(row.id, true) && row.id !in createdIds && row.id !in ids) {
+                        archivedPreExisting += row.id
+                    }
+                }
+            }
+            instrumentation.runOnMainSync { vm.reload() }
+            await { !vm.state.value.loading && !vm.state.value.hasMoreSessions }
+            instrumentation.runOnMainSync {
+                assertEquals("", vm.titleSearch.result.query)
+                assertTrue(vm.titleSearch.result.sessions.isEmpty())
+                assertFalse(vm.titleSearch.result.loading)
+            }
+        } finally {
+            instrumentation.runOnMainSync { store.clear() }
+            archivedPreExisting.forEach { c.conversations.setArchived(it, false) }
+            (createdIds + ids).forEach { c.conversations.delete(it) }
+        }
     }
 
     @Test fun slowReadCannotBlockMainOrReplaceANewerConversationAndEdit() {
@@ -88,6 +257,26 @@ class ChatStorageProjectionDeviceTest {
                 assertTrue(vm.state.value.messages.none { it.text == "from A" })
             }
         } finally { release.countDown(); instrumentation.runOnMainSync { store.clear() }; pool.shutdownNow() }
+    }
+
+    @Test fun newDraftDoesNotRestoreADeletedAgentPreference() {
+        val (app, _) = fixture()
+        val prefs = app.container.uiPreferences
+        val oldSession = prefs.getString("selected-conversation", null)
+        val oldAgent = prefs.getString("selected-agent", null)
+        try {
+            prefs.edit().remove("selected-conversation").putString("selected-agent", "deleted-owner").apply()
+            withVm(app, SavedStateHandle(mapOf("chat.selectedAgentId" to "deleted-owner"))) { vm ->
+                await { !vm.state.value.loading && vm.state.value.agents.isNotEmpty() }
+                instrumentation.runOnMainSync {
+                    val state = vm.state.value
+                    assertNull(state.selectedSessionId)
+                    assertTrue(state.agents.any { it.id == state.selectedAgentId })
+                }
+            }
+        } finally {
+            prefs.edit().putString("selected-conversation", oldSession).putString("selected-agent", oldAgent).apply()
+        }
     }
 
     @Test fun fallbackDuringHistoryReloadNeverProjectsTheMissingConversationsRequest() {

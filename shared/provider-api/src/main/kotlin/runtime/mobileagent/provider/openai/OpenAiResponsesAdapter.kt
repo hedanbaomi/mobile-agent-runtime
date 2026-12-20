@@ -318,8 +318,8 @@ class OpenAiResponsesAdapter(
         }
         val token = secret.concatToString()
         try {
-            val payload = buildPayload(request, includeImageBytes = true)
-            val payloadText = payload.toString()
+            // Serialize the wire request exactly once. Logs and previews retain their own redaction rules.
+            val payloadText = buildPayload(request, includeImageBytes = true).toString()
             val resolved = resolveHeaders(token, request.headers)
             val redactionSecrets = listOf(token) + resolved.secrets
             val redactor = StreamingSecretRedactor(redactionSecrets)
@@ -366,7 +366,7 @@ class OpenAiResponsesAdapter(
                     append(HttpHeaders.Accept, "text/event-stream, application/json")
                     resolved.values.forEach { (name, value) -> append(name, value) }
                 }
-                setBody(payload.toString())
+                setBody(payloadText)
             }.execute { response ->
                 val status = response.status.value
                 httpStatus = status

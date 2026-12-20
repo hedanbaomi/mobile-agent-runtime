@@ -53,7 +53,11 @@ class ContextCompactionRuntimeTest {
     @Test
     fun millionUnitWindowDoesNotPayForCountOnlyCompaction() = runTest {
         val (history, turnIds) = twelveRoundHistory()
-        val adapter = RecordingAdapter { _, _ ->
+        val estimates = mutableListOf<ModelRequest>()
+        val adapter = RecordingAdapter(estimator = {
+            estimates += it
+            RequestInputBudget.estimate(it)
+        }) { _, _ ->
             emit(ModelEvent.TextDelta("complete with original history"))
             emit(ModelEvent.Completed)
         }
@@ -65,6 +69,9 @@ class ContextCompactionRuntimeTest {
         assertEquals(0, run.compactionRequests)
         assertEquals(1, adapter.requests.size)
         assertTrue(adapter.requests.single().messages.any { it.text == "history turn 4 assistant" })
+        assertEquals(2, estimates.size, "one protected minimum and one full request")
+        assertTrue(estimates.first().messages.size < estimates.last().messages.size)
+        assertEquals(adapter.requests.single().messages, estimates.last().messages)
     }
 
     @Test
@@ -72,7 +79,11 @@ class ContextCompactionRuntimeTest {
         val (original, turnIds) = twelveRoundHistory()
         val history = original.map { it.copy(text = it.text + "x".repeat(600)) }
         for (windowSize in listOf(16_384, 1_000_000)) {
-            val adapter = RecordingAdapter { request, _ ->
+            val estimates = mutableListOf<ModelRequest>()
+            val adapter = RecordingAdapter(estimator = {
+                estimates += it
+                RequestInputBudget.estimate(it)
+            }) { request, _ ->
                 emit(ModelEvent.TextDelta(if (request.isCompaction()) VALID_SUMMARY else "done"))
                 emit(ModelEvent.Completed)
             }
@@ -82,6 +93,11 @@ class ContextCompactionRuntimeTest {
                 maxInputBudgetUnits = policy.inputLimit(windowSize, null))).toList()
             assertEquals(RunState.COMPLETED, run.state)
             assertEquals(if (windowSize == 16_384) 1 else 0, run.compactionRequests)
+            assertEquals(adapter.requests.last().messages, estimates.last().messages)
+            if (windowSize == 16_384) {
+                assertTrue(estimates.last().messages.any { it.text.contains("[Conversation summary:") })
+                assertFalse(estimates.last().messages.any { it.text.contains("history turn 4 assistant") })
+            }
             assertTrue(adapter.requests.all { adapter.estimateInput(it).units <= policy.inputLimit(windowSize, null) })
         }
     }
@@ -93,11 +109,11 @@ class ContextCompactionRuntimeTest {
         val request = ModelRequest("model", prompt.asMessages())
         val adapter = RecordingAdapter { _, _ -> error("no dispatch") }
         val automatic = ContextWindow(prompt, context(history, AgentContextPolicy(), turnIds))
-        assertEquals(null, automatic.trigger(request, adapter, 1_000_000, 120))
-        val limit = adapter.estimateInput(request).units
-        assertEquals("input-budget", automatic.trigger(request, adapter, limit, 0))
+        val units = adapter.estimateInput(request).units
+        assertEquals(null, automatic.trigger(units, 1_000_000, 120))
+        assertEquals("input-budget", automatic.trigger(units, units, 0))
         val fixed = ContextWindow(prompt, context(history, AgentContextPolicy(modelAwareCompaction = false), turnIds))
-        assertEquals("history-messages", fixed.trigger(request, adapter, 1_000_000, 0))
+        assertEquals("history-messages", fixed.trigger(units, 1_000_000, 0))
     }
 
     @Test
@@ -125,7 +141,11 @@ class ContextCompactionRuntimeTest {
     @Test
     fun failedSoftCompactionContinuesWithOriginalHistoryWithoutRetryingSummary() = runTest {
         val (history, turnIds) = twelveRoundHistory()
-        val adapter = RecordingAdapter { request, _ ->
+        val estimates = mutableListOf<ModelRequest>()
+        val adapter = RecordingAdapter(estimator = {
+            estimates += it
+            RequestInputBudget.estimate(it)
+        }) { request, _ ->
             if (request.isCompaction()) {
                 emit(ModelEvent.Usage(300, 1024))
                 emit(ModelEvent.Failed("CONTEXT_OVERFLOW: reasoning exhausted the output limit"))
@@ -144,6 +164,9 @@ class ContextCompactionRuntimeTest {
         assertEquals(2, adapter.requests.size)
         assertEquals(ContextCompactionState.FAILED, events.lastCompaction().state)
         assertEquals(1024, events.lastCompaction().outputTokens)
+        assertEquals(adapter.requests.last().messages, estimates.last().messages)
+        assertTrue(estimates.dropLast(1).any { it.messages == estimates.last().messages },
+            "the original transcript is re-evaluated after a failed summary")
     }
 
     @Test

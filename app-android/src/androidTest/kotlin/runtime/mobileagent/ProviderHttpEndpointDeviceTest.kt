@@ -54,6 +54,7 @@ class ProviderHttpEndpointDeviceTest {
                             contextLimit = 4096, outputLimit = 32, revision = 1)
                         assertTrue(adapter.testConnection(model, DUMMY_KEY.toCharArray()) is ProviderConnectionResult.Success)
                         val captured = server.requests.single()
+                        assertEquals(URI(server.base).rawAuthority, captured.hostHeader)
                         assertFalse(captured.credentialMatched)
                         assertTrue(captured.apiKeyMatched)
                         assertTrue(captured.auxiliaryMatched)
@@ -247,13 +248,17 @@ class ProviderHttpEndpointDeviceTest {
     }
 
     internal data class Request(val path: String, val body: String, val credentialMatched: Boolean, val auxiliaryMatched: Boolean,
-        val apiKeyMatched: Boolean = false)
+        val apiKeyMatched: Boolean = false, val hostHeader: String? = null)
     internal data class Reply(val status: Int = 200, val contentType: String = "application/json", val body: String,
         val location: String? = null, val retryAfter: String? = null)
 
     internal class Fixture(bindHost: String = "127.0.0.1", private val expectedKey: String = DUMMY_KEY,
         private val reply: (Request) -> Reply) : AutoCloseable {
-        private val socket = ServerSocket(0, 8, InetAddress.getByName(bindHost))
+        // Keep the original spelling in the URL under test. The local listener must not
+        // depend on a network DNS server to resolve a fully qualified loopback name.
+        private val socket = ServerSocket(0, 8, InetAddress.getByName(bindHost.removeSuffix(".")).also {
+            require(it.isLoopbackAddress) { "Fixture requires a loopback listener" }
+        })
         val base = "http://${if (bindHost.contains(':')) "[$bindHost]" else bindHost}:${socket.localPort}"
         val requests = CopyOnWriteArrayList<Request>()
         private val failure = AtomicReference<Throwable?>()
@@ -289,7 +294,7 @@ class ProviderHttpEndpointDeviceTest {
                         read += count
                     }
                     val request = Request(path, body.toString(Charsets.UTF_8), headers["authorization"] == "Bearer $expectedKey",
-                        headers["x-proxy-token"] == DUMMY_AUX, headers["x-goog-api-key"] == expectedKey)
+                        headers["x-proxy-token"] == DUMMY_AUX, headers["x-goog-api-key"] == expectedKey, headers["host"])
                     requests += request
                     val response = reply(request)
                     val bytes = response.body.toByteArray(Charsets.UTF_8)

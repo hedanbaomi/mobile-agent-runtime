@@ -65,11 +65,12 @@ internal fun readQuickStartStep(
     profiles: ProfileRepository,
     agents: AgentRepository,
     db: SqlConnection,
-): QuickStartStep = quickStartStep(
-    hasChatModel = profiles.listModels().any { it.role == ModelRole.CHAT },
-    hasAgent = agents.listOverviews().isNotEmpty(),
-    hasCompletedRun = hasCompletedFirstChat(db),
-)
+): QuickStartStep {
+    // Do not hydrate every model, prompt policy and resource binding just to check two facts.
+    val hasChatModel = profiles.hasModelWithRole(ModelRole.CHAT)
+    val hasAgent = hasChatModel && agents.hasAnyAgent()
+    return quickStartStep(hasChatModel, hasAgent, hasAgent && hasCompletedFirstChat(db))
+}
 
 internal class QuickStartController(
     private val preferencesProvider: () -> SharedPreferences?,

@@ -24,6 +24,30 @@ import runtime.mobileagent.domain.WorkspaceScope
 
 class WorkspaceBindingRepositoryTest {
     @Test
+    fun displayPageReadsOnlyRequestedBindingsInBatchesWithoutFollowingDefaults() {
+        JdbcSqlConnection().use { db ->
+            Migrations.apply(db)
+            seedAgentAndConversation(db, "agent-view", "snapshot-view", "chat-view")
+            seedWorkspace(db, "folder-view")
+            seedGrant(db, "grant-view", "agent-view", "folder-view")
+            ConversationWorkspaceBindingRepository(db).bind("chat-view", "folder-view")
+            val reads = mutableListOf<Int>()
+            val repo = ConversationWorkspaceBindingRepository(object : SqlConnection by db {
+                override fun query(sql: String, args: List<Any?>): List<SqlRow> {
+                    reads += args.size
+                    return db.query(sql, args)
+                }
+            })
+            assertTrue(repo.workspaceIdsForDisplay(emptyList()).isEmpty())
+            assertTrue(reads.isEmpty())
+            assertTrue(repo.workspaceIdsForDisplay(listOf("other")).isEmpty())
+            val ids = List(1_000) { "row-$it" } + listOf("chat-view", "chat-view")
+            assertEquals(mapOf("chat-view" to "folder-view"), repo.workspaceIdsForDisplay(ids))
+            assertEquals(listOf(1, 500, 500, 1), reads)
+        }
+    }
+
+    @Test
     fun v28IndexUpgradeDoesNotRestoreAnUnboundConversation() {
         JdbcSqlConnection().use { db ->
             Migrations.apply(db)

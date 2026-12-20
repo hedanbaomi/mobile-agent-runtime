@@ -26,12 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -112,7 +107,7 @@ internal fun ConversationSidebar(
         if (state.loading) {
             Text(stringResource(R.string.ui_loading_b84913a0), style = MaterialTheme.typography.bodySmall)
         } else if (state.sessions.isEmpty() && state.agents.isEmpty()) {
-            Text(sidebarEmptyMessage(state, zh), style = MaterialTheme.typography.bodySmall)
+            Text(state.emptyMessage.ifBlank { stringResource(R.string.chat_sidebar_empty) }, style = MaterialTheme.typography.bodySmall)
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 state.agents.forEach { agent ->
@@ -151,7 +146,7 @@ internal fun ConversationSidebar(
                             onAction = actions.onSessionAction,
                             zh = zh,
                             onClick = { actions.onSelectSession(session.id); onClose() },
-                            onOpenWorkspace = { onOpenWorkspace(session.agentId, session.agentName.ifBlank { "当前智能体" }) },
+                            onOpenWorkspace = { onOpenWorkspace(session.agentId, session.agentName) },
                             modifier = Modifier.padding(start = 12.dp),
                         )
                     }
@@ -191,7 +186,7 @@ internal fun ConversationSidebar(
                             onAction = actions.onSessionAction,
                             zh = zh,
                             onClick = { actions.onSelectSession(session.id); onClose() },
-                            onOpenWorkspace = { onOpenWorkspace(session.agentId, session.agentName.ifBlank { "当前智能体" }) },
+                            onOpenWorkspace = { onOpenWorkspace(session.agentId, session.agentName) },
                         )
                     }
                 }
@@ -247,23 +242,15 @@ private fun SessionSidebarItem(
     }
 }
 
-private fun sidebarEmptyMessage(state: ChatUiState, zh: Boolean): String =
-    state.emptyMessage.takeIf { it.isNotBlank() }
-        ?: if (zh) "新建会话以开始。" else "Create a conversation to start."
-
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 internal fun ChatWorkspaceAccessSheet(
     state: ChatWorkspaceAccessUi,
     zh: Boolean,
     onDismiss: () -> Unit,
     onOpenAgentSettings: () -> Unit,
 ) {
-    val display = state.localized(zh)
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration) {
+    val display = state.localized(zh, stringResource(R.string.chat_workspace_current_agent))
+    ChatDetailsSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -298,7 +285,6 @@ internal fun ChatWorkspaceAccessSheet(
                 Text(stringResource(R.string.ui_manage_agent_workspace_a54c525c))
             }
             Spacer(Modifier.height(20.dp))
-        }
         }
     }
 }

@@ -116,7 +116,10 @@ class ChatReplyPresentationUiTest {
         val selected = background(after, "this")
         assertEquals(background(before, "message"), background(after, "message"))
         assertTrue("Selected range must stand out from the bubble", contrast(selected, background(before, "this")) >= 3f)
-        assertTrue("White letters must remain readable", contrast(selected, Color.White) >= 4.5f)
+        val ink = layout.layoutInput.style.color
+        assertNotEquals(Color.Unspecified, ink)
+        assertTrue("Selected letters must remain readable", contrast(selected, ink) >= 4.5f)
+        assertTrue("Unselected letters must remain readable", contrast(background(before, "this"), ink) >= 4.5f)
     }
 
     @Test fun inlineNumbersDeduplicateAndOpenTheMatchingDocumentExcerpt() {

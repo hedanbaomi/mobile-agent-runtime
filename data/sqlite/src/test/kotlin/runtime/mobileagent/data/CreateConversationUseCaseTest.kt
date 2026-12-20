@@ -8,6 +8,34 @@ import org.junit.jupiter.api.Test
 import runtime.mobileagent.domain.*
 
 class CreateConversationUseCaseTest {
+    @Test fun onlyNewCollidingDefaultNamesReceiveANumberAndTheChoiceIsAtomic() {
+        JdbcSqlConnection().use { db ->
+            val agents = fixture(db)
+            val conversations = ConversationRepository(db)
+            val create = CreateConversationUseCase(db, conversations, disambiguateDefaultTitle = true)
+            val base = "出行 %_🍁 · 2026-12-20"
+            fun newChat() = create.create(base, { agents.createSnapshot("agent") })
+            val original = newChat()
+            assertEquals(base, original.title)
+            assertTrue(conversations.setArchived(original.id, true))
+            val second = create.create("  $base ", { agents.createSnapshot("agent") })
+            assertEquals("$base (2)", second.title)
+            assertThrows(IllegalStateException::class.java) {
+                create.create(base, { agents.createSnapshot("agent") }, bindWorkspace = { error("rollback") })
+            }
+            val third = newChat()
+            assertEquals("$base (3)", third.title)
+            assertEquals(original.copy(archived = true), conversations.get(original.id))
+            assertTrue(conversations.rename(second.id, second.title, "Edited"))
+            assertEquals("$base (2)", newChat().title)
+            assertEquals("Edited", conversations.get(second.id)?.title)
+            val explicit = CreateConversationUseCase(db, conversations).create(base, { agents.createSnapshot("agent") })
+            assertEquals(base, explicit.title)
+            agents.saveWithPrompt(AgentProfile("other", "Other", "pending", "model", revision = 0), "Fixture")
+            assertEquals(base, create.create(base, { agents.createSnapshot("other") }).title)
+        }
+    }
+
     @Test fun everyCreationBoundaryRollsBackWithoutPublishingPartialConversation() {
         for (boundary in 0..2) JdbcSqlConnection().use { db ->
             val agents = fixture(db)

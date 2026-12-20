@@ -38,7 +38,13 @@ internal class ChatToolApprovalRequest(
                 invocationId(call.callId, call.name), call,
                 secret?.let { listOf(String(it)) }.orEmpty())
         }
-        withContext(Dispatchers.Main) { invocations[invocation.invocationId] = invocation }
+        val previous = withContext(Dispatchers.Main) {
+            // This insertion-ordered map is local to the running chat. Only inspect its last
+            // entry, never fall back to another conversation or search past a failed operation.
+            val last = if (call.name == "device_act") invocations.values.lastOrNull() else null
+            invocations[invocation.invocationId] = invocation
+            last
+        }
         // RuntimeIntegration.snapshot() is the canonical, UI-safe
         // projection but reads repositories/content permissions;
         // collect the two enum labels off the Main dispatcher.
@@ -109,29 +115,37 @@ internal class ChatToolApprovalRequest(
             progress.toolWaitingApproval = false
             true
         } else {
-        val deferred = CompletableDeferred<Boolean>()
-        withContext(Dispatchers.Main) {
-            if (!canProjectRun(owner)) {
-                deferred.complete(false)
-                return@withContext
-            }
-            resources.approval = deferred
-            resources.approvalCallId = call.callId
-            publishRunState(owner, state.value.copy(
-                pendingTool = approvals.approvalUi(
+            val deferred = CompletableDeferred<Boolean>()
+            val prompt = withContext(Dispatchers.Default) {
+                val specs = toolExecutor.specs
+                approvals.approvalUi(
                     call = call,
-                    specs = toolExecutor.specs,
+                    specs = specs,
                     secret = secret,
                     selectedAuthority = selectedAuthority,
                     dangerousMode = dangerousMode,
-                ),
-            ))
-        }
-        deferred.await().also {
-            progress.approvedToolInFlight = it
-            progress.approvedToolCallId = call.callId.takeIf { _ -> it }
-            progress.toolWaitingApproval = false
-        }
+                    previousScreen = PreviousPhoneScreen.from(runId, previous, specs),
+                )
+            }
+            withContext(Dispatchers.Main) {
+                if (!canProjectRun(owner)) {
+                    deferred.complete(false)
+                    return@withContext
+                }
+                resources.approval = deferred
+                resources.approvalCallId = call.callId
+                publishRunState(owner, state.value.copy(pendingTool = prompt))
+            }
+            if (!deferred.isCompleted) ChatRunForegroundService.waiting(runId, true)
+            try {
+                deferred.await().also {
+                    progress.approvedToolInFlight = it
+                    progress.approvedToolCallId = call.callId.takeIf { _ -> it }
+                    progress.toolWaitingApproval = false
+                }
+            } finally {
+                ChatRunForegroundService.waiting(runId, false)
+            }
         }
     }
 }

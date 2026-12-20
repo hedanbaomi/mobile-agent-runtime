@@ -58,14 +58,41 @@ class ChatFramePerformanceDeviceTest {
         output.delete()
 
         val durationsNanos = ConcurrentLinkedQueue<Long>()
+        val stages = if (InstrumentationRegistry.getArguments().getString("traceFrameStages") == "true")
+            ConcurrentLinkedQueue<LongArray>() else null
+        val registered = AtomicLong()
         val droppedMetricReports = AtomicLong()
+        // Handler and stop both run on the main looper. Some releases still deliver a queued
+        // report after unregistering. Close the sample window before taking either projection.
+        var acceptingReports = true
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, droppedSinceLastCallback ->
+            if (!acceptingReports) return@OnFrameMetricsAvailableListener
             if (droppedSinceLastCallback > 0) {
                 droppedMetricReports.addAndGet(droppedSinceLastCallback.toLong())
             }
             // Zero/negative TOTAL_DURATION means no completed frame; it is not a fast frame.
             val totalDuration = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
-            if (totalDuration > 0L) durationsNanos.add(totalDuration)
+            if (totalDuration > 0L) {
+                durationsNanos.add(totalDuration)
+                if (stages != null && Build.VERSION.SDK_INT >= 26) {
+                    // Preserve order and the full slow tail. A late first layout can overlap
+                    // the gesture window even though the Compose test clock reported idle.
+                    stages.add(longArrayOf(
+                        (metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) - registered.get()) / 1000,
+                        metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME),
+                        metrics.getMetric(FrameMetrics.UNKNOWN_DELAY_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.ANIMATION_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.DRAW_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.SYNC_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION) / 1000,
+                        metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION) / 1000,
+                        if (Build.VERSION.SDK_INT >= 31) metrics.getMetric(FrameMetrics.GPU_DURATION) / 1000 else -1L,
+                        totalDuration / 1000,
+                    ))
+                }
+            }
         }
         val window = compose.activity.window
 
@@ -88,13 +115,13 @@ class ChatFramePerformanceDeviceTest {
         compose.waitForIdle()
 
         compose.runOnUiThread {
+            registered.set(System.nanoTime())
             window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
         }
-        var listenerRegistered = true
         fun removeListener() = compose.runOnUiThread {
-            if (listenerRegistered) {
+            if (acceptingReports) {
+                acceptingReports = false
                 window.removeOnFrameMetricsAvailableListener(listener)
-                listenerRegistered = false
             }
         }
         try {
@@ -135,6 +162,9 @@ class ChatFramePerformanceDeviceTest {
             removeListener()
 
             val durations = durationsNanos.toList().sorted()
+            if (stages != null && Build.VERSION.SDK_INT >= 26) {
+                assertTrue("Frame stage count must equal the complete sample count", stages.size == durations.size)
+            }
             assertTrue(
                 "No valid Window FrameMetrics.TOTAL_DURATION samples were collected after " +
                     "$scrollGestures scroll gestures; a frame baseline without frames is not evidence",
@@ -156,6 +186,12 @@ class ChatFramePerformanceDeviceTest {
             // Review run can be evidenced from the instrumentation log without pulling app files.
             instrumentation.sendStatus(STATUS_FRAME_METRIC, Bundle().apply {
                 putString("frameMetric", metric.toString())
+                if (stages != null) {
+                    putString("frameStages", JSONObject()
+                        .put("columns", "vsyncOffsetUs,firstDraw,unknownUs,inputUs,animUs,layoutUs,drawUs,syncUs,commandUs,swapUs,gpuUs,totalUs")
+                        .put("samples", JSONArray().apply { stages.forEach { put(JSONArray(it.toList())) } })
+                        .toString())
+                }
             })
         } finally {
             removeListener()

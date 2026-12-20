@@ -36,6 +36,7 @@ class ExecutionAuthoritiesUiTest {
         composeRule.setContent {
             SettingsScreen(SettingsUiState(language = "zh-CN"))
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.authorities").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings.authority.selected").assertIsDisplayed()
@@ -61,6 +62,7 @@ class ExecutionAuthoritiesUiTest {
         composeRule.setContent {
             SettingsScreen(SettingsUiState(language = "zh-CN"))
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.screen").assertIsDisplayed()
         // The action row is horizontally scrollable inside the settings' vertical scroll.
@@ -93,6 +95,7 @@ class ExecutionAuthoritiesUiTest {
                 SettingsActions(),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.authority.shizuku.enable")
             .performScrollTo()
@@ -123,6 +126,7 @@ class ExecutionAuthoritiesUiTest {
                 ),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithText(
             "Dangerous Mode is safely disabled in Debug builds; install a Review build to verify it.",
@@ -144,6 +148,7 @@ class ExecutionAuthoritiesUiTest {
                 ),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.saf.reauthorize").performScrollTo().assertIsEnabled()
         composeRule.onNodeWithTag("settings.saf.revoke").performScrollTo().assertIsEnabled()
@@ -176,6 +181,7 @@ class ExecutionAuthoritiesUiTest {
                 ),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.dangerous_mode.selector").performScrollTo().performClick()
         composeRule.onNodeWithTag("settings.dangerous_mode.option.${DangerousMode.ENABLED_AUTONOMOUS.name}").performClick()
@@ -202,6 +208,7 @@ class ExecutionAuthoritiesUiTest {
             dangerousModeBuildAllowed = true,
         ))
         composeRule.setContent { SettingsScreen(state) }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
         for (channel in listOf("SHIZUKU", "WIRED_ADB")) {
             for (mode in listOf(DangerousMode.DISABLED, DangerousMode.ENABLED_AUTONOMOUS)) {
                 composeRule.runOnIdle {
@@ -230,6 +237,7 @@ class ExecutionAuthoritiesUiTest {
             dangerousModeBuildAllowed = true,
         ))
         composeRule.setContent { SettingsScreen(state) }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
         for (channel in listOf("ROOT_DIRECT", "SHIZUKU_ROOT")) {
             for (consented in listOf(false, true)) {
                 for (mode in listOf(DangerousMode.DISABLED, DangerousMode.ENABLED_AUTONOMOUS)) {
@@ -268,6 +276,7 @@ class ExecutionAuthoritiesUiTest {
                 SettingsActions(onDisableDangerousMode = { disabled = true }),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.dangerous_mode.durable_fail_closed")
             .performScrollTo()
@@ -299,6 +308,7 @@ class ExecutionAuthoritiesUiTest {
                 SettingsActions(onRequestWiredPairing = { replaceExistingTrust = it }),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         // Scroll the stable vertical provider container before entering its
         // horizontally scrollable action row.
@@ -337,6 +347,7 @@ class ExecutionAuthoritiesUiTest {
                 ),
             )
         }
+        composeRule.onNodeWithTag("settings.phone.channel").performScrollTo().performClick()
 
         composeRule.onNodeWithTag("settings.wired_adb.pairing")
             .performScrollTo()

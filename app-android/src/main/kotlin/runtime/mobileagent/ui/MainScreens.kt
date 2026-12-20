@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +55,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
@@ -75,6 +75,7 @@ import androidx.compose.ui.res.stringResource
 import runtime.mobileagent.feature.agents.WorkspacePickerActions
 import runtime.mobileagent.feature.agents.WorkspacePickerAttachPhaseUi
 import runtime.mobileagent.feature.agents.WorkspacePickerScreen
+import runtime.mobileagent.feature.settings.PhoneControlPage
 import runtime.mobileagent.feature.settings.R as SettingsR
 import runtime.mobileagent.integration.RootWorkspaceUiPort
 import runtime.mobileagent.workspace.CanonicalWorkspaceCoordinator
@@ -106,8 +107,10 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
     val detailState = rememberShellDetailState()
     val pickerState = rememberShellWorkspacePickerState()
     var pendingAgentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var setupRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var inspectorReturnRoute by rememberSaveable { mutableStateOf(AppRoutes.CHAT) }
     var settingsRevision by remember { mutableIntStateOf(0) }
+    var phoneShortcut by rememberSaveable { mutableStateOf<PhoneControlPage?>(null) }
     var pendingUpdateCheck by rememberSaveable { mutableStateOf(false) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -201,6 +204,9 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
 
     fun navigate(target: String) {
         if (target !in allAppRoutes || target == route) return
+        if (pickerState.isOpen) closeWorkspacePicker()
+        if (target != setupRoute) setupRoute = null
+        if (target != AppRoutes.SETTINGS) phoneShortcut = null
         if (target == AppRoutes.INSPECTOR) inspectorReturnRoute = route
         detailState.clear()
         route = target
@@ -213,14 +219,23 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
     fun requestEditorClose() =
         draftState.requestClose(route)
 
+    fun openDrawerDestination(target: String) =
+        openShellDrawerDestination(
+            target = target,
+            currentRoute = route,
+            draftState = draftState,
+            pickerState = pickerState,
+            hasPhoneShortcut = phoneShortcut != null,
+            onClosePicker = ::closeWorkspacePicker,
+            onClearPhoneShortcut = { phoneShortcut = null },
+            onNavigate = ::navigate,
+        )
+
     fun registerEditorState(owner: String, dirty: Boolean, discard: (() -> Unit)?) =
         draftState.register(owner, dirty, discard, route)
 
     fun registerShellDetail(owner: String, title: String?, onBack: (() -> Unit)?) =
         detailState.register(owner, title, onBack, route)
-
-    fun discardUnsaved() =
-        draftState.discard(::navigate)
 
     fun handleBack(compact: Boolean) {
         if (draftState.isEditorActiveFor(route)) {
@@ -282,74 +297,56 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
         }
     }
 
-    val drawerDestinations = globalDrawerDestinations(chinese)
-    val drawerDestinationUi = drawerDestinations.map { destination ->
-        runtime.mobileagent.feature.chat.ChatDrawerDestinationUi(destination.route, destination.label)
+    val drawerDestinations = remember(chinese) { globalDrawerDestinations(chinese) }
+    val drawerDestinationUi = remember(drawerDestinations) {
+        drawerDestinations.map { destination ->
+            runtime.mobileagent.feature.chat.ChatDrawerDestinationUi(destination.route, destination.label, destination.icon)
+        }
     }
-    val chatPresentation by runtime.mobileagent.feature.chat.rememberConversationPresentation(chatVm.state)
+    val chatPresentation by rememberChatChrome(chatVm.state)
     val drawerChatState = chatPresentation.copy(
         language = if (chinese) "zh-CN" else "en-US",
         drawerDestinations = drawerDestinationUi,
     )
-    LaunchedEffect(route, drawerChatState.streaming, drawerChatState.selectedSessionId, drawerChatState.messages.size) {
+    LaunchedEffect(route, drawerChatState.streaming, drawerChatState.selectedSessionId) {
         shellVm.syncQuickStart(drawerChatState.streaming)
     }
-    val drawerSelectedAgentLabel = drawerChatState.agents
-        .firstOrNull { it.id == drawerChatState.selectedAgentId }
-        ?.label
-        ?: if (chinese) "当前智能体" else "Current Agent"
+    fun acceptDrawerChat(target: DrawerChatRequest) {
+        drawerOpen = false
+        finishDrawerChatAcceptance(
+            showChatRoute = target.open(chatVm, shellVm, chinese, ::openWorkspacePicker),
+            pickerState = pickerState,
+            onClosePicker = ::closeWorkspacePicker,
+            onRequestChatRoute = { requestRoute(AppRoutes.CHAT) },
+        )
+    }
+    fun requestDrawerChat(target: DrawerChatRequest) =
+        draftState.requestChat(target, route, ::acceptDrawerChat)
+
     val drawerActions = runtime.mobileagent.feature.chat.ChatActions(
+        onOpenRequestInspector = { chatVm.inspector(true); requestRoute(AppRoutes.INSPECTOR) },
+        onToggleDegradation = chatVm::degrade,
         onSessionAction = chatVm::sessionAction,
         onLoadMoreSessions = { chatVm.loadMoreSessions() },
         onLoadMoreArchivedSessions = { chatVm.loadMoreSessions(true) },
-        onSelectSession = { sessionId ->
-            chatVm.selectSession(sessionId)
-            drawerOpen = false
-            requestRoute(AppRoutes.CHAT)
-        },
-        onNewSession = {
-            chatVm.newSessionAsync()
-            drawerOpen = false
-            requestRoute(AppRoutes.CHAT)
-        },
-        onNewSessionForAgent = { agentId ->
-            chatVm.selectAgent(agentId)
-            chatVm.newSessionAsync()
-            drawerOpen = false
-            requestRoute(AppRoutes.CHAT)
-        },
-        onSelectAgent = { agentId ->
-            chatVm.selectAgent(agentId)
-            drawerOpen = false
-            requestRoute(AppRoutes.CHAT)
-        },
-        onNewSessionForWorkspace = { workspaceId ->
-            chatVm.newSessionAsync(workspaceId, useAgentDefault = false)
-            drawerOpen = false
-            requestRoute(AppRoutes.CHAT)
-        },
-        onOpenWorkspacePicker = {
-            openWorkspacePicker(
-                drawerChatState.selectedAgentId,
-                drawerChatState.selectedSessionId,
-                drawerSelectedAgentLabel,
-            )
-        },
-        onAuthorizeWorkspaceForAgent = { agentId ->
-            val label = drawerChatState.agents.firstOrNull { it.id == agentId }?.label
-                ?: if (chinese) "当前智能体" else "Current Agent"
-            openWorkspacePicker(agentId, null, label)
-        },
+        onSelectSession = { requestDrawerChat(DrawerChatRequest.Session(it)) },
+        onNewSession = { requestDrawerChat(DrawerChatRequest.New) },
+        onNewSessionForAgent = { requestDrawerChat(DrawerChatRequest.NewForAgent(it)) },
+        onSelectAgent = { requestDrawerChat(DrawerChatRequest.Agent(it)) },
+        onNewSessionForWorkspace = { requestDrawerChat(DrawerChatRequest.NewInWorkspace(it)) },
+        onOpenWorkspacePicker = { requestDrawerChat(DrawerChatRequest.Workspaces) },
+        onAuthorizeWorkspaceForAgent = { requestDrawerChat(DrawerChatRequest.AgentWorkspaces(it)) },
         onOpenAgentSettings = { agentId ->
             pendingAgentId = agentId
             drawerOpen = false
-            requestRoute(AppRoutes.AGENTS)
+            openDrawerDestination(AppRoutes.AGENTS)
         },
     )
 
     BackHandler(enabled = draftState.isEditorActiveFor(route)) { requestEditorClose() }
     MobileAgentTheme(mode = themeMode) {
         AppLocalizedResources(language) {
+        if (drawerChatState.pendingTool == null) ChatTitleDialog(chatVm.titleEditor)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxWidth < 600.dp
             val shellDetailOpen = detailState.owner == route && detailState.title != null && detailState.onBack != null
@@ -372,17 +369,21 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
             AppNavigationScaffold(
                 destinations = destinations,
                 selectedRoute = route,
-                title = detailState.title.takeIf { shellDetailOpen } ?: appShellTitle(
+                title = resolveShellTitle(
                     route = route,
                     chinese = chinese,
-                    childDetailOpen = pickerState.isOpen,
+                    pickerOpen = pickerState.isOpen,
+                    shellDetailOpen = shellDetailOpen,
+                    detailTitle = detailState.title,
                 ),
-                headerSubtitle = if (pickerState.isOpen || shellDetailOpen) "" else when (route) {
-                    AppRoutes.CHAT -> drawerChatState.agents.firstOrNull {
-                        it.id == drawerChatState.selectedAgentId
-                    }?.label ?: if (chinese) "选择智能体开始对话" else "Choose an Agent to start"
-                    else -> ""
-                },
+                headerContent = if (route == AppRoutes.CHAT && !pickerState.isOpen && !shellDetailOpen) {
+                    {
+                        ConversationChrome(app.container, drawerChatState, drawerActions, chinese) { target ->
+                            phoneShortcut = PhoneControlPage.SCREEN.takeIf { target == AppRoutes.SETTINGS }
+                            requestRoute(target)
+                        }
+                    }
+                } else null,
                 navigationAffordance = navigationAffordance,
                 onBack = {
                     when {
@@ -393,6 +394,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                 },
                 navigationBackLabel = if (chinese) "返回" else "Back",
                 drawerOpen = drawerOpen,
+                modalDrawerEnabled = !draftState.saving && (route != AppRoutes.CHAT || drawerChatState.pendingTool == null),
                 onDrawerOpenChange = { drawerOpen = it },
                 // The shell owns the sole leading action. The legacy flag is
                 // retained for compatibility but no longer controls a second
@@ -404,23 +406,18 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                     runtime.mobileagent.feature.chat.GlobalDrawerContent(
                         state = drawerChatState,
                         actions = drawerActions,
+                        olderTitles = chatVm.titleSearch,
                         destinations = drawerDestinationUi,
                         selectedRoute = route,
-                        onNavigate = ::requestRoute,
+                        permanent = !compact,
+                        visible = !compact || drawerOpen,
+                        onNavigate = ::openDrawerDestination,
                         onClose = close,
                     )
                 },
-                onRouteSelected = { target ->
-                    requestRoute(target)
-                },
+                onRouteSelected = ::openDrawerDestination,
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    QuickStartCard(
-                        state = shellVm.quickStartUiState(route, shellDetailOpen, drawerChatState.streaming, quickStartStep, quickStartCollapsed, quickStartRefreshing),
-                        onStepClick = { stepId -> shellVm.onQuickStartStepClick(stepId, { drawerOpen = true }, ::requestRoute) },
-                        onDismiss = { shellVm.setQuickStartCollapsed(true) },
-                        onResume = { shellVm.setQuickStartCollapsed(false) },
-                    )
                     Box(Modifier.weight(1f)) {
                     NavHost(navController = navController, startDestination = initialRoute) {
                         composable(AppRoutes.CHAT) {
@@ -429,7 +426,16 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 chinese,
                                 ::requestRoute,
                                 ::registerEditorState,
-                                onOpenDrawer = { drawerOpen = true },
+                                quickStart = shellVm.quickStartUiState(route, shellDetailOpen, drawerChatState.streaming,
+                                    quickStartStep, quickStartCollapsed, quickStartRefreshing),
+                                onSetup = { step ->
+                                    shellVm.onQuickStartStepClick(step, { drawerOpen = compact }) { target ->
+                                        setupRoute = target
+                                        requestRoute(target)
+                                    }
+                                },
+                                onCollapseSetup = shellVm::setQuickStartCollapsed,
+                                onOpenDrawer = { drawerOpen = compact },
                                 onOpenWorkspacePicker = { agentId, threadId, label ->
                                     openWorkspacePicker(agentId, threadId, label)
                                 },
@@ -443,6 +449,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                             val targetAgentId = pendingAgentId
                             AgentsRoute(
                                 it,
+                                draftState,
                                 chinese,
                                 ::requestRoute,
                                 ::requestEditorClose,
@@ -451,15 +458,25 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 compact,
                                 targetAgentId,
                                 onInitialAgentConsumed = { pendingAgentId = null },
+                                startSetup = setupRoute == AppRoutes.AGENTS,
+                                consumeSetup = { setupRoute = null },
+                                onConfigured = { id ->
+                                    if (route == AppRoutes.AGENTS) {
+                                        chatVm.selectAgent(id)
+                                        requestRoute(AppRoutes.CHAT)
+                                    }
+                                },
                                 onConversationCreated = { conversationId -> chatVm.selectSession(conversationId) },
                             )
                         }
                         composable(AppRoutes.PROVIDERS) {
-                            ProvidersRoute(it, chinese, ::requestRoute, ::requestEditorClose, ::registerEditorState,
+                            ProvidersRoute(it, chinese, ::requestEditorClose, ::registerEditorState,
                                 ::registerShellDetail,
-                                { requestRoute(AppRoutes.MCP) },
-                                navigationAffordance == ShellNavigationAffordance.BACK,
-                                { handleBack(compact) })
+                                onOpenMcp = { requestRoute(AppRoutes.MCP) },
+                                startSetup = setupRoute == AppRoutes.PROVIDERS,
+                                consumeSetup = { setupRoute = null },
+                                onConfigured = { requestRoute(AppRoutes.CHAT) },
+                            )
                         }
                         composable(AppRoutes.KNOWLEDGE) { KnowledgeRoute(knowledgeVm, chinese, ::requestRoute) }
                         composable(AppRoutes.WORLD_BOOKS) { WorldBooksRoute(worldBooksVm, chinese, ::requestEditorClose, ::registerEditorState, ::registerShellDetail) }
@@ -479,7 +496,14 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                             SettingsRoute(it, chinese, ::requestRoute, chatVm,
                                 { requestRoute(AppRoutes.MCP) },
                                 { settingsRevision++ }, autoCheckUpdate = pendingUpdateCheck,
+                                phoneShortcut = phoneShortcut, onPhoneNavigation = { next ->
+                                    if (next == null) requestRoute(AppRoutes.CHAT) else phoneShortcut = next
+                                },
+                                onPageChanged = { label, close -> registerShellDetail(AppRoutes.SETTINGS, label, close) },
+                                onDraftChanged = { dirty, discard -> registerEditorState(AppRoutes.SETTINGS, dirty, discard) },
+                                onRequestClose = ::requestEditorClose,
                                 onAutoCheckConsumed = { pendingUpdateCheck = false },
+                                coveredByOverlay = pickerState.isOpen,
                                 showBack = navigationAffordance == ShellNavigationAffordance.BACK,
                                 onBack = { handleBack(compact) })
                         }
@@ -487,6 +511,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                             SettingsRoute(it, chinese, ::requestRoute, chatVm,
                                 { requestRoute(AppRoutes.MCP) },
                                 { settingsRevision++ }, aboutOnly = true,
+                                coveredByOverlay = pickerState.isOpen,
                                 showBack = navigationAffordance == ShellNavigationAffordance.BACK,
                                 onBack = { handleBack(compact) })
                         }
@@ -520,8 +545,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                     onLoadMore = workspacePickerVm::loadMore,
                                     onUseCurrentDirectory = workspacePickerVm::useCurrentDirectory,
                                     onUseSafFallback = {
-                                        workspacePickerVm.chooseSafFallback()
-                                        launchWorkspaceSaf()
+                                        if (workspacePickerVm.chooseSafFallback()) launchWorkspaceSaf()
                                     },
                                     onOpenRecent = workspacePickerVm::openRecent,
                                     onConfirmRootDirectory = workspacePickerVm::confirmRootDirectory,
@@ -600,7 +624,8 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                 },
             )
         }
-        if (draftState.unsavedDialog) UnsavedChangesDialog(chinese, ::discardUnsaved, { draftState.unsavedDialog = false })
+        if (draftState.unsavedDialog && draftState.editorDiscard != null) UnsavedChangesDialog(chinese,
+            { draftState.discard(::navigate, ::acceptDrawerChat) }, draftState::keepEditing)
         AppUpdateDialog(app.container.appUpdates, chinese)
         }
     }
@@ -631,18 +656,22 @@ internal fun requestInspectorAvailability(
 @Composable
 private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, onRoute: (String) -> Unit,
     onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
+    quickStart: QuickStartUiState,
+    onSetup: (String) -> Unit,
+    onCollapseSetup: (Boolean) -> Unit,
     onOpenDrawer: () -> Unit = {},
     onOpenWorkspacePicker: (String?, String?, String) -> Unit = { _, _, _ -> },
     onOpenAgentSettings: (String?) -> Unit = {}) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.reload() }
     val presentation by runtime.mobileagent.feature.chat.rememberConversationPresentation(vm.state)
     val state = presentation.copy(language = if (chinese) "zh-CN" else "en-US")
-    val selectedAgentLabel = state.agents.firstOrNull { it.id == state.selectedAgentId }?.label
-        ?: if (chinese) "当前智能体" else "Current Agent"
+    val displayedPrompt = state.pendingTool
     val context = LocalContext.current
     val imageScope = rememberCoroutineScope()
-    var pickedForSession by remember { mutableStateOf<String?>(null) }
-    var pickedForAgent by remember { mutableStateOf<String?>(null) }
+    // Keep only opaque destination IDs if Android recreates the activity inside the picker.
+    // Neither the selected content URIs nor image bytes belong in saved instance state.
+    var pickedForSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedForAgent by rememberSaveable { mutableStateOf<String?>(null) }
     // System photo picker: no storage permission, and only the user-chosen items are readable.
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(runtime.mobileagent.domain.ChatImageUpload.MAX_IMAGES_PER_MESSAGE),
@@ -651,6 +680,8 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
         // The page the user picked on, not whichever page is selected when the read completes.
         val pickerSession = pickedForSession
         val pickerAgent = pickedForAgent
+        pickedForSession = null
+        pickedForAgent = null
         imageScope.launch {
             val picked = withContext(Dispatchers.IO) {
                 runtime.mobileagent.ChatImagePicker.read(resolver, uris)
@@ -677,22 +708,25 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
         onNewSessionForAgent = { agentId -> vm.selectAgent(agentId); vm.newSessionAsync(); Unit },
         onNewSessionForWorkspace = { workspaceId -> vm.newSessionAsync(workspaceId, useAgentDefault = false) },
         onOpenCitation = vm::openCitation, onCloseCitation = vm::closeCitation,
-        onToolApproval = { choice -> vm.approveTool(choice == runtime.mobileagent.feature.chat.ToolApprovalChoice.APPROVE) },
+        onToolApproval = { choice ->
+            displayedPrompt?.let { vm.answerDisplayedTool(it, choice == runtime.mobileagent.feature.chat.ToolApprovalChoice.APPROVE) }
+        },
         onOpenRequestInspector = { vm.inspector(true); onRoute(AppRoutes.INSPECTOR) },
         onCloseRequestInspector = { vm.inspector(false); onRoute(AppRoutes.CHAT) },
         onOpenWorkspacePicker = {
-            onOpenWorkspacePicker(state.selectedAgentId, state.selectedSessionId, selectedAgentLabel)
+            state.agents.firstOrNull { it.id == state.selectedAgentId }?.let { agent ->
+                onOpenWorkspacePicker(agent.id, state.selectedSessionId, agent.label)
+            }
         },
         onAuthorizeWorkspaceForAgent = { agentId ->
-            val label = state.agents.firstOrNull { it.id == agentId }?.label ?: selectedAgentLabel
-            onOpenWorkspacePicker(agentId, null, label)
+            state.agents.firstOrNull { it.id == agentId }?.let { agent ->
+                onOpenWorkspacePicker(agent.id, null, agent.label)
+            }
         },
         onOpenAgentSettings = onOpenAgentSettings,
     )
     val appContainer = (context.applicationContext as MobileAgentApp).container
     Column(Modifier.fillMaxSize()) {
-    WorldBookChatBar(appContainer, state.selectedSessionId,
-        state.streaming, state.messages.size, chinese) { onRoute(AppRoutes.WORLD_BOOKS) }
     TrpgChatBar(appContainer, state.selectedSessionId, state.streaming, state.selectedSessionArchived,
         state.messages.size, chinese, onOpenConversation = vm::selectSession) { line -> vm.input(appendTrpgRollToDraft(vm.state.value.input, line)) }
     Box(Modifier.weight(1f)) {
@@ -702,8 +736,13 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
         actions = actions,
         onOpenDrawer = onOpenDrawer,
         showGlobalMenu = false,
+        headerInShell = true,
+        canCompose = state.selectedAgentId != null || state.selectedSessionId != null || state.streaming,
+        emptyContent = chatLanding(quickStart, state, onSetup, onCollapseSetup, vm::selectAgent),
         onOpenWorkspace = {
-            onOpenWorkspacePicker(state.selectedAgentId, state.selectedSessionId, selectedAgentLabel)
+            state.agents.firstOrNull { it.id == state.selectedAgentId }?.let { agent ->
+                onOpenWorkspacePicker(agent.id, state.selectedSessionId, agent.label)
+            }
         },
     )
     }
@@ -713,12 +752,14 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
 }
 
 @Composable
-private fun AgentsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (String) -> Unit,
+private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, chinese: Boolean, onRoute: (String) -> Unit,
     onRequestEditorClose: () -> Unit, onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
     onShellDetail: (String, String?, (() -> Unit)?) -> Unit, compact: Boolean,
     initialAgentId: String? = null, onInitialAgentConsumed: () -> Unit = {},
+    startSetup: Boolean, consumeSetup: () -> Unit, onConfigured: (String) -> Unit,
     onConversationCreated: (String) -> Unit = {}) {
     val vm: runtime.mobileagent.AgentsViewModel = viewModel(viewModelStoreOwner = entry)
+    AgentSaveFeedback(vm.saving, draftState)
     var characterPickerToken by rememberSaveable { mutableStateOf<Long?>(null) }
     val characterPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.characterImports.picked(uri, characterPickerToken)
@@ -770,11 +811,37 @@ private fun AgentsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (St
         workspaceRevision++
     }
     LaunchedEffect(initialAgentId) {
-        initialAgentId?.takeIf { it.isNotBlank() }?.let {
-            vm.select(it)
-            detailOpen = true
-            vm.openEditor(it)
-            onInitialAgentConsumed()
+        val id = initialAgentId ?: return@LaunchedEffect
+        if (id.isNotBlank()) {
+            vm.select(id)
+            if (vm.state.value.selectedAgentId == id) {
+                vm.openEditor(id)
+                if (shouldOpenAgentEditorDetail(id, vm.state.value.editorOpen, vm.state.value.editor?.id)) {
+                    detailOpen = true
+                }
+            }
+        }
+        onInitialAgentConsumed()
+    }
+    var guided by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(startSetup) {
+        if (startSetup) {
+            if (initialAgentId == null && vm.state.value.editor == null) {
+                guided = true
+                vm.openEditor(null)
+            }
+            consumeSetup()
+        }
+    }
+    val configuredId = vm.configuredAgentId
+    LaunchedEffect(entry, configuredId) {
+        val id = configuredId ?: return@LaunchedEffect
+        entry.lifecycle.withResumed {
+            if (vm.consumeSetupResult(id) && guided) {
+                guided = false
+                onEditorState(AppRoutes.AGENTS, false, null)
+                onConfigured(id)
+            }
         }
     }
     val characterImport = vm.characterImports.state.value
@@ -881,9 +948,9 @@ private fun AgentsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (St
         editor = baseState.editor?.copy(workspaceAccess = workspaceAccess),
         workspaceSelectionBusy = workspaceBusy || vm.saving.value,
     )
-    val discard = remember(vm) { { vm.closeEditor() } }
+    val discard = remember(vm) { { guided = false; vm.closeEditor() } }
     LaunchedEffect(state.editorDirty) { onEditorState(AppRoutes.AGENTS, state.editorDirty, discard) }
-    LaunchedEffect(state.editor != null, state.editor?.id, detailOpen, compact, chinese) {
+    LaunchedEffect(state.editor != null, state.editor?.id, detailOpen, state.summary != null, compact, chinese) {
         val editor = state.editor
         when {
             editor != null -> onShellDetail(
@@ -1032,14 +1099,17 @@ private fun AgentsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (St
         onConfirmCharacterImport = vm.characterImports::confirm,
         onCancelCharacterImport = vm.characterImports::cancel,
         onQuery = vm::query,
-        onSelectAgent = { id -> vm.select(id); detailOpen = true },
-        onOpenEditor = { id -> detailOpen = id != null; vm.openEditor(id) },
+        onSelectAgent = { id -> vm.select(id); detailOpen = vm.state.value.selectedAgentId == id },
+        onOpenEditor = { id ->
+            vm.openEditor(id)
+            detailOpen = shouldOpenAgentEditorDetail(id, vm.state.value.editorOpen, vm.state.value.editor?.id)
+        },
         onCloseEditor = onRequestEditorClose, onEditorChange = vm::edit,
         onSave = {
             if (workspaceBusy || vm.saving.value) {
                 workspaceStatus = if (chinese) "请等待工作区选择完成。" else "Wait for workspace selection to finish."
             } else {
-                vm.save()
+                vm.save(returnToChat = guided)
             }
         },
         onSavePromptRevision = {
@@ -1408,127 +1478,6 @@ internal fun appendPrivilegedBrowserPage(
 }
 
 @Composable
-private fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (String) -> Unit,
-    onRequestEditorClose: () -> Unit, onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
-    onShellDetail: (String, String?, (() -> Unit)?) -> Unit,
-    onOpenMcp: () -> Unit, showBack: Boolean, onBack: () -> Unit) {
-    val vm: runtime.mobileagent.ProvidersViewModel = viewModel(viewModelStoreOwner = entry)
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.reload() }
-    var editorOpen by rememberSaveable { mutableStateOf(false) }
-    var selectedProviderId by rememberSaveable { mutableStateOf<String?>(null) }
-    var providerDraft by rememberSaveable(stateSaver = providerDraftSaver) { mutableStateOf(runtime.mobileagent.feature.providers.ProviderDraft()) }
-    var providerBaseline by rememberSaveable(stateSaver = providerDraftSaver) { mutableStateOf(runtime.mobileagent.feature.providers.ProviderDraft()) }
-    var providerError by rememberSaveable { mutableStateOf<String?>(null) }
-    var probeModelId by rememberSaveable { mutableStateOf<String?>(null) }
-    val providers = vm.providers.toList()
-    val models = vm.models.toList()
-    val selectedId = selectedProviderId?.takeIf { id -> providers.any { it.id == id } } ?: providers.firstOrNull()?.id
-    val dirty = editorOpen && providerDraft != providerBaseline
-    val discard = remember(vm) { { editorOpen = false; providerDraft = providerDraft.copy(apiKey = ""); providerError = null } }
-    LaunchedEffect(dirty) { onEditorState(AppRoutes.PROVIDERS, dirty, discard) }
-    LaunchedEffect(editorOpen, providerDraft.id, providerDraft.modelProfileId, chinese) {
-        if (editorOpen) {
-            val title = when {
-                providerDraft.modelProfileId != null -> if (chinese) "编辑模型" else "Edit model"
-                providerDraft.id == null -> if (chinese) "添加服务商" else "Add provider"
-                else -> if (chinese) "编辑服务商" else "Edit provider"
-            }
-            onShellDetail(AppRoutes.PROVIDERS, title, onRequestEditorClose)
-        } else {
-            onShellDetail(AppRoutes.PROVIDERS, null, null)
-        }
-    }
-    val selectedModels = models.filter { it.providerId == selectedId }
-    val app = LocalContext.current.applicationContext as MobileAgentApp
-    val mcpState = runtime.mobileagent.McpConfigStore.read(app.container)
-    val preview = selectedId?.let(vm::deletePreview)
-    val state = runtime.mobileagent.feature.providers.ProvidersUiState(
-        providers = providers.map { profile -> providerCardFrom(profile, models) }, selectedProviderId = selectedId,
-        models = selectedModels.map(::providerModelFrom), draft = providerDraft,
-        // The ViewModel owns the typed operation state.  Do not infer a
-        // terminal result from busy=false or parse a status string here.
-        probe = if (probeModelId == null) runtime.mobileagent.feature.providers.ProbeUiState()
-            else vm.probeState.value,
-        editorOpen = editorOpen, loading = vm.busy.value, error = providerError, status = vm.status.value,
-        language = if (chinese) "zh-CN" else "en-US", mcpReason = if (mcpState.value != null) "MCP 配置入口可用。" else "MCP 尚未配置服务器。",
-        mcpEntryEnabled = true, editorError = providerError, deleteModelCount = preview?.modelCount ?: 0,
-        deleteSnapshotCount = preview?.snapshotCount ?: 0,
-    )
-    val actions = runtime.mobileagent.feature.providers.ProvidersActions(
-        onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
-        onDraftChange = { nextDraft ->
-            if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
-            if (providerDraft.tools != nextDraft.tools) vm.recordCapabilityToggle("tools", nextDraft.tools)
-            providerDraft = nextDraft
-            providerError = null
-        },
-        onOpenEditor = { id ->
-            providerDraft = providerDraftFrom(providers.firstOrNull { it.id == id }, null)
-            providerBaseline = providerDraft; providerError = null; editorOpen = true
-        },
-        onCloseEditor = onRequestEditorClose,
-        onSave = {
-            val savingModel = providerDraft.modelId.isNotBlank() || providerDraft.modelProfileId != null
-            val role = if (savingModel) runCatching { runtime.mobileagent.domain.ModelRole.valueOf(providerDraft.role.trim().uppercase()) }.getOrNull()
-                else runtime.mobileagent.domain.ModelRole.CHAT
-            if (savingModel && role == null) {
-                providerError = if (chinese) "模型角色必须是 CHAT、VISION、EMBEDDING 或 RERANKER。" else "Model role must be CHAT, VISION, EMBEDDING, or RERANKER."
-            } else if (vm.saveDraft(runtime.mobileagent.ProviderDraft(
-                    providerId = providerDraft.id, modelProfileId = providerDraft.modelProfileId,
-                    name = providerDraft.name, baseUrl = providerDraft.baseUrl, apiFormat = providerDraft.apiFormat,
-                    modelId = providerDraft.modelId,
-                    apiKey = providerDraft.apiKey, role = role ?: runtime.mobileagent.domain.ModelRole.CHAT,
-                    capabilities = buildSet {
-                        add("stream"); if (providerDraft.vision) add("image"); if (providerDraft.tools) add("tools")
-                        models.firstOrNull { it.id == providerDraft.modelProfileId }?.capabilities.orEmpty()
-                            .filter { it !in setOf("image", "tools") }.forEach(::add)
-                    }, parametersJson = providerDraft.parametersJson, contextLimit = providerDraft.contextLimit,
-                    outputLimit = providerDraft.outputLimit,
-                outputLimitMode = runtime.mobileagent.domain.OutputLimitMode.valueOf(providerDraft.outputLimitMode),
-                contextLimitMode = runtime.mobileagent.domain.ContextLimitMode.valueOf(providerDraft.contextLimitMode),
-                contextWindowValue = providerDraft.contextWindowValue,
-            ))) {
-                editorOpen = false; providerDraft = providerDraft.copy(apiKey = ""); providerBaseline = providerDraft
-                providerError = null; selectedProviderId = providerDraft.id ?: providers.firstOrNull { it.name == providerDraft.name.trim() }?.id
-                vm.clearProbe()
-            } else if (vm.status.value.isNotBlank()) providerError = vm.status.value
-        },
-        onDelete = { selectedId?.let(vm::deleteProvider); selectedProviderId = null; vm.clearProbe() },
-        onEditModel = { id ->
-            val model = models.firstOrNull { it.id == id }
-            providerDraft = providerDraftFrom(providers.firstOrNull { it.id == model?.providerId }, model)
-            providerBaseline = providerDraft; providerError = null; editorOpen = true
-        },
-        onDeleteModel = vm::deleteModel,
-        onProbe = {
-            val model = selectedModels.firstOrNull()
-            if (model == null) {
-                probeModelId = "__none__"
-                vm.probe("__missing-model__", approved = true)
-            } else {
-                probeModelId = model.id
-                vm.probe(model.id, approved = true)
-            }
-        },
-        onTestConnection = {
-            val model = selectedModels.firstOrNull()
-            probeModelId = model?.id ?: "__missing-model__"
-            vm.testConnection(model?.id ?: "__missing-model__", approved = true)
-        },
-        onCloseProbe = { probeModelId = null; vm.clearProbe() }, onOpenMcpSettings = onOpenMcp,
-    )
-    // Navigation is owned by the app shell. Keep these parameters in the
-    // route seam for compatibility with hosts that still pass them, but do
-    // not render a second page-level back bar here.
-    runtime.mobileagent.feature.providers.ProvidersScreen(
-        state,
-        actions,
-        showPageTitle = false,
-        renderEditorAsPage = true,
-    )
-}
-
-@Composable
 private fun KnowledgeRoute(vm: runtime.mobileagent.KnowledgeViewModel, chinese: Boolean, onRoute: (String) -> Unit) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refreshVisionTargets() }
     val state = vm.state.value.copy(language = if (chinese) "zh-CN" else "en-US")
@@ -1634,6 +1583,11 @@ private fun SettingsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (
     chatVm: runtime.mobileagent.ChatViewModel,
     onOpenMcp: () -> Unit, onSettingsChanged: () -> Unit, aboutOnly: Boolean = false,
     autoCheckUpdate: Boolean = false, onAutoCheckConsumed: () -> Unit = {}, showBack: Boolean = false,
+    phoneShortcut: PhoneControlPage? = null, onPhoneNavigation: (PhoneControlPage?) -> Unit = {},
+    onPageChanged: ((String?, (() -> Unit)?) -> Unit)? = null,
+    onDraftChanged: ((Boolean, (() -> Unit)?) -> Unit)? = null,
+    onRequestClose: (() -> Unit)? = null,
+    coveredByOverlay: Boolean = false,
     onBack: () -> Unit = {}) {
     val vm: runtime.mobileagent.SettingsViewModel = viewModel(viewModelStoreOwner = entry)
     val app = LocalContext.current.applicationContext as MobileAgentApp
@@ -1660,23 +1614,27 @@ private fun SettingsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { vm.exportTo(it) }
     val diagnosticsExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { vm.exportDiagnosticsTo(it) }
-    val mcpConfigured = runtime.mobileagent.McpConfigStore.read(app.container).value != null
     // Settings facts that need database/asset/diagnostics reads are loaded off the main thread and
     // cached in the ViewModel; composition only projects that cached state.
     val raw = vm.uiState(vm.noticeCount.value)
     val update by app.container.appUpdates.state.collectAsState()
     val state = raw.copy(language = if (chinese) "zh-CN" else "en-US",
-        mcpConfigured = mcpConfigured, mcpEntryEnabled = true, thirdPartyNotices = thirdParty,
+        languagePreference = raw.language,
+        mcpEntryEnabled = true, thirdPartyNotices = thirdParty,
         updateState = update.message,
     )
     val context = LocalContext.current
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         vm.refreshAuthorities(); vm.refreshStatsEnabled(); vm.refreshRuntimeFacts()
     }
-    // Pairing tokens are foreground-only. Leaving/backgrounding this route
-    // clears the ViewModel's ephemeral token and asks the adapter to cancel.
+    // Pairing tokens are foreground-only. Leaving, backgrounding, or covering
+    // this route clears the ViewModel's ephemeral token and asks the adapter to cancel.
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { vm.cancelWiredAdbPairing() }
-    LaunchedEffect(Unit) { vm.refreshAuthorities(); vm.refreshRuntimeFacts() }
+    LaunchedEffect(coveredByOverlay, state.wiredPairing.hasToken) {
+        if (shouldCancelWiredPairingOnOverlay(coveredByOverlay, state.wiredPairing.hasToken)) {
+            vm.cancelWiredAdbPairing()
+        }
+    }
     LaunchedEffect(autoCheckUpdate) {
         if (autoCheckUpdate) {
             onAutoCheckConsumed()
@@ -1757,7 +1715,10 @@ private fun SettingsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (
     if (aboutOnly) {
         runtime.mobileagent.feature.settings.AboutScreen(state, actions, showPageTitle = false)
     } else {
-        runtime.mobileagent.feature.settings.SettingsScreen(state, actions, showPageTitle = false)
+        runtime.mobileagent.feature.settings.SettingsScreen(state, actions, showPageTitle = false,
+            notificationSettings = { TaskNotifications() },
+            onPageChanged = onPageChanged, onDraftChanged = onDraftChanged, onRequestClose = onRequestClose,
+            phoneShortcut = phoneShortcut, onPhoneNavigation = onPhoneNavigation, drafts = vm.editDrafts)
     }
     if (archiveOpen) ArchivedConversationsDialog(chatVm.state.value, chinese,
         onClose = { archiveOpen = false },
@@ -1843,52 +1804,6 @@ private fun effectiveLanguage(preference: String, deviceLanguage: String): Strin
     preference.equals("system", true) && deviceLanguage.startsWith("zh", true) -> "zh-CN"
     else -> "zh-CN"
 }
-
-private fun providerCardFrom(profile: runtime.mobileagent.domain.ProviderProfile, models: List<runtime.mobileagent.domain.ModelProfile>) =
-    runtime.mobileagent.feature.providers.ProviderCardUi(profile.id, profile.name, profile.baseUrl, profile.apiFormat.name,
-        modelCount = models.count { it.providerId == profile.id }, secretConfigured = profile.secretRef.isNotBlank())
-
-private fun providerModelFrom(model: runtime.mobileagent.domain.ModelProfile) =
-    runtime.mobileagent.feature.providers.ProviderModelUi(
-        id = model.id,
-        modelId = model.modelId,
-        role = model.role.name,
-        capabilities = model.capabilities,
-        contextLimit = model.contextLimit,
-        outputLimit = model.effectiveOutputTokenLimit(),
-        outputLimitMode = model.outputLimitMode.name,
-        contextLimitMode = model.contextLimitMode.name,
-        contextWindowValue = model.contextWindowValue?.toString().orEmpty(),
-        contextWindowSource = model.contextWindowSource,
-        // The row re-validates against the live target so a recorded window is
-        // never shown as effective on a different provider/endpoint/model.
-        contextWindowTarget = model.contextWindowTarget.orEmpty(),
-        contextWindowRecorded = model.contextWindowValue != null &&
-            model.contextWindowSource != runtime.mobileagent.domain.ContextLimitSource.UNKNOWN,
-    )
-
-private fun providerDraftFrom(provider: runtime.mobileagent.domain.ProviderProfile?, model: runtime.mobileagent.domain.ModelProfile?) =
-    runtime.mobileagent.feature.providers.ProviderDraft(id = provider?.id, modelProfileId = model?.id,
-        name = provider?.name.orEmpty(), baseUrl = provider?.baseUrl.orEmpty(), apiFormat = provider?.apiFormat?.name ?: "OPENAI_COMPATIBLE",
-        modelId = model?.modelId.orEmpty(), role = model?.role?.name ?: "CHAT", parametersJson = model?.parametersJson ?: "{}",
-        contextLimit = model?.contextLimit?.toString() ?: "32768", outputLimit = model?.effectiveOutputTokenLimit()?.toString() ?: "4096",
-        outputLimitMode = (model?.outputLimitMode ?: runtime.mobileagent.domain.OutputLimitMode.AUTO).name,
-        contextLimitMode = (model?.contextLimitMode ?: runtime.mobileagent.domain.ContextLimitMode.AUTO).name,
-        contextWindowValue = model?.takeIf { it.contextWindowSource == runtime.mobileagent.domain.ContextLimitSource.USER_DECLARED }?.contextWindowValue?.toString() ?: "",
-        vision = model?.capabilities?.contains("image") == true, tools = model?.capabilities?.contains("tools") == true)
-
-private val providerDraftSaver: Saver<runtime.mobileagent.feature.providers.ProviderDraft, List<Any?>> = Saver(
-    save = { draft -> listOf(draft.id, draft.modelProfileId, draft.name, draft.baseUrl, draft.apiFormat, draft.modelId,
-        draft.vision, draft.tools, draft.role, draft.parametersJson, draft.contextLimit, draft.outputLimit, draft.outputLimitMode, draft.contextLimitMode, draft.contextWindowValue) },
-    restore = { value -> runtime.mobileagent.feature.providers.ProviderDraft(
-        id = value[0] as String?, modelProfileId = value[1] as String?, name = value[2] as String,
-        baseUrl = value[3] as String, apiFormat = value[4] as String, modelId = value[5] as String,
-        vision = value[6] as Boolean, tools = value[7] as Boolean, role = value[8] as String,
-        parametersJson = value[9] as String, contextLimit = value[10]?.toString() ?: "32768",
-        outputLimit = value[11]?.toString() ?: "4096", outputLimitMode = value[12]?.toString() ?: "AUTO",
-        contextLimitMode = value[13]?.toString() ?: "AUTO",
-        contextWindowValue = value[14]?.toString() ?: "") },
-)
 
 private fun thirdPartyNoticeError(failure: Throwable, chinese: Boolean): String {
     val fallback = if (chinese) "第三方声明文件读取失败。" else "The third-party notice could not be read."

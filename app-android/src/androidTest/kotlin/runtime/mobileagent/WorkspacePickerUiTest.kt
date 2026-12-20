@@ -148,6 +148,53 @@ class WorkspacePickerUiTest {
     }
 
     @Test
+    fun choosingAFolderDisablesCompetingNavigationUntilCompletion() {
+        val state = sampleState(breadcrumbs = listOf(
+            WorkspacePickerBreadcrumbUi("depth:0", "root"),
+            WorkspacePickerBreadcrumbUi("depth:1", "Project", enabled = false),
+        )).copy(
+            attachPhase = runtime.mobileagent.feature.agents.WorkspacePickerAttachPhaseUi.ATTACHING,
+            canUseSafFallback = true,
+            canLoadMore = true,
+        )
+        composeRule.setContent { MaterialTheme { WorkspacePickerScreen(state = state) } }
+        listOf(
+            WorkspacePickerTestTags.REFRESH, WorkspacePickerTestTags.SAF_FALLBACK,
+            "workspacePicker.crumb.depth:0", WorkspacePickerTestTags.PARENT,
+            WorkspacePickerTestTags.USE_FOLDER, WorkspacePickerTestTags.entry("entry-dir"),
+            WorkspacePickerTestTags.LOAD_MORE,
+        ).forEach { tag ->
+            composeRule.onNodeWithTag(WorkspacePickerTestTags.SCREEN).performScrollToNode(hasTestTag(tag))
+            composeRule.onNodeWithTag(tag).assertIsNotEnabled()
+        }
+    }
+
+    @Test
+    fun navigationKeepsTheLeafVisibleAndMovesRecentsOutOfTheFolder() {
+        val crumbs = listOf("根目录", "storage", "emulated", "12", "Download", "Very long project name and notes")
+            .mapIndexed { i, name -> WorkspacePickerBreadcrumbUi("depth:$i", name, enabled = i != 5) }
+        val recent = runtime.mobileagent.feature.agents.WorkspacePickerRecentUi("recent", "Other project", "Shizuku", "Active", durablyAuthorized = true)
+        var opened: String? = null
+        composeRule.setContent {
+            MaterialTheme {
+                WorkspacePickerScreen(
+                    state = sampleState(breadcrumbs = crumbs).copy(
+                        currentLabel = crumbs.last().label,
+                        recentWorkspaces = listOf(recent),
+                    ),
+                    actions = runtime.mobileagent.feature.agents.WorkspacePickerActions(onOpenBreadcrumb = { opened = it }),
+                    chinese = false,
+                )
+            }
+        }
+        composeRule.onNodeWithText("Other project").assertDoesNotExist()
+        composeRule.onNodeWithText("No quick locations are available.").assertDoesNotExist()
+        composeRule.onNodeWithTag("workspacePicker.crumb.depth:5").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithTag("workspacePicker.crumb.depth:0").performScrollTo().assertIsDisplayed().performClick()
+        assertTrue(opened == "depth:0")
+    }
+
+    @Test
     fun englishUiPreservesChineseDirectoryAndTargetNames() {
         composeRule.setContent {
             MaterialTheme {

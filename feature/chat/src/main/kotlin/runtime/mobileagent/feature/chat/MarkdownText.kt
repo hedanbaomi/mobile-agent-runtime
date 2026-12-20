@@ -30,6 +30,12 @@ import androidx.compose.ui.unit.sp
 
 internal data class MarkdownBlock(val kind: String, val text: String, val level: Int = 0)
 
+private val codeFence = Regex("(`{3,}|~{3,}).*")
+private val tableRule = Regex("\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?")
+private val headingPattern = Regex("^(#{1,6})\\s+(.+)$")
+private val bulletLine = Regex("^\\s*[-*+]\\s+.*")
+private val bulletMarker = Regex("^(\\s*)[-*+]\\s+")
+
 /** Local presentation only: no HTML, external resource loading or changes to stored/model text. */
 internal fun markdownBlocks(source: String): List<MarkdownBlock> {
     val lines = source.lines()
@@ -38,28 +44,31 @@ internal fun markdownBlocks(source: String): List<MarkdownBlock> {
     while (index < lines.size) {
         val line = lines[index]
         when {
-            line.trimStart().matches(Regex("(`{3,}|~{3,}).*")) -> {
+            line.trimStart().matches(codeFence) -> {
                 val fence = line.trimStart().takeWhile { it == line.trimStart().first() }
                 val code = mutableListOf<String>()
                 index++
-                while (index < lines.size && !lines[index].trim().matches(
-                        Regex("${Regex.escape(fence.first().toString())}{${fence.length},}\\s*"))) code += lines[index++]
+                while (index < lines.size) {
+                    val candidate = lines[index].trim()
+                    if (candidate.length >= fence.length && candidate.all { it == fence.first() }) break
+                    code += lines[index++]
+                }
                 if (index < lines.size) index++
                 blocks += MarkdownBlock("code", code.joinToString("\n"))
             }
             index + 1 < lines.size && line.contains('|') &&
-                lines[index + 1].trim().matches(Regex("\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?")) -> {
+                lines[index + 1].trim().matches(tableRule) -> {
                 val rows = mutableListOf(line)
                 index += 2
                 while (index < lines.size && lines[index].contains('|') && lines[index].isNotBlank()) rows += lines[index++]
                 blocks += MarkdownBlock("table", rows.joinToString("\n"))
             }
             else -> {
-                val heading = Regex("^(#{1,6})\\s+(.+)$").matchEntire(line)
+                val heading = headingPattern.matchEntire(line)
                 blocks += when {
                     heading != null -> MarkdownBlock("heading", heading.groupValues[2], heading.groupValues[1].length)
                     line.trimStart().startsWith("> ") -> MarkdownBlock("quote", line.trimStart().removePrefix("> "))
-                    line.matches(Regex("^\\s*[-*+]\\s+.*")) -> MarkdownBlock("text", line.replaceFirst(Regex("^(\\s*)[-*+]\\s+"), "$1• "))
+                    line.matches(bulletLine) -> MarkdownBlock("text", line.replaceFirst(bulletMarker, "$1• "))
                     else -> MarkdownBlock("text", line)
                 }
                 index++
@@ -76,13 +85,23 @@ internal fun markdownBlocks(source: String): List<MarkdownBlock> {
         }
     }
     blocks.forEach { block ->
-        if (block.kind == "text") paragraph += block.text
-        else { flushParagraph(); grouped += block }
+        if (block.kind == "text") {
+            // Headings own their spacing. Do not also lay out the Markdown separator as
+            // a full blank text line. Blank lines inside ordinary paragraphs stay intact.
+            if (paragraph.isNotEmpty() || grouped.lastOrNull()?.kind != "heading" || block.text.isNotBlank()) {
+                paragraph += block.text
+            }
+        } else {
+            if (block.kind == "heading" && paragraph.lastOrNull()?.isBlank() == true) paragraph.removeAt(paragraph.lastIndex)
+            flushParagraph()
+            grouped += block
+        }
     }
     flushParagraph()
     return grouped
 }
 
+private val citationPattern = Regex("\\[citation:([^\\]\\n]+)]")
 private val inlinePattern = Regex("`([^`]+)`|\\*\\*(.+?)\\*\\*|__(.+?)__|\\*([^*]+)\\*")
 
 internal fun markdownInline(
@@ -93,7 +112,11 @@ internal fun markdownInline(
 ) = buildAnnotatedString {
     fun appendCitations(value: String) {
         var start = 0
-        Regex("\\[citation:([^\\]\\n]+)]").findAll(value).forEach { match ->
+        if (markers.isEmpty()) {
+            append(value)
+            return
+        }
+        citationPattern.findAll(value).forEach { match ->
             append(value.substring(start, match.range.first))
             val marker = markers[match.groupValues[1]]
             if (marker == null) append(match.value) else {
@@ -129,6 +152,16 @@ internal fun markdownInline(
     appendCitations(text.substring(cursor))
 }
 
+/** Fast path only when block parsing and inline styling would both leave the paragraph intact. */
+internal fun isPlainParagraph(text: String, hasMarkers: Boolean): Boolean {
+    if ('\n' in text || '\r' in text || '*' in text || '`' in text || "__" in text) return false
+    if (hasMarkers && "[citation:" in text) return false
+    return when (text.firstOrNull { !it.isWhitespace() }) {
+        '#', '>', '~', '-', '+' -> false
+        else -> true
+    }
+}
+
 @Composable
 internal fun MarkdownText(
     text: String,
@@ -136,10 +169,14 @@ internal fun MarkdownText(
     markers: Map<String, ReplyCitationMarker> = emptyMap(),
     onCitation: (String) -> Unit = {},
 ) {
+    if (remember(text, markers.isEmpty()) { isPlainParagraph(text, markers.isNotEmpty()) }) {
+        Text(text, modifier)
+        return
+    }
     val blocks = remember(text) { markdownBlocks(text) }
     val linkColor = MaterialTheme.colorScheme.primary
     Column(modifier) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { index, block ->
             when (block.kind) {
                 "code" -> Text(block.text, fontFamily = FontFamily.Monospace,
                     modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
@@ -164,7 +201,8 @@ internal fun MarkdownText(
                         1 -> MaterialTheme.typography.headlineSmall
                         2 -> MaterialTheme.typography.titleLarge
                         else -> MaterialTheme.typography.titleMedium
-                    }, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 4.dp))
+                    }, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = if (index == 0) 4.dp else 12.dp, bottom = 4.dp))
                 "quote" -> Text(remember(block.text, markers, linkColor, onCitation) { markdownInline(block.text, markers, linkColor, onCitation) }, modifier = Modifier
                     .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp))
                 else -> Text(remember(block.text, markers, linkColor, onCitation) { markdownInline(block.text, markers, linkColor, onCitation) })

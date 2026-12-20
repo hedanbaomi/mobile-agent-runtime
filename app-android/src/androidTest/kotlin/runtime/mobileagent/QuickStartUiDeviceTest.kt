@@ -15,10 +15,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import runtime.mobileagent.ui.AppRoutes
 import runtime.mobileagent.ui.QuickStartContent
+import runtime.mobileagent.ui.QuickStartUiState
+import runtime.mobileagent.ui.chatLanding
+import runtime.mobileagent.feature.chat.ChatAgentOptionUi
+import runtime.mobileagent.feature.chat.ChatUiState
 
 @RunWith(AndroidJUnit4::class)
 class QuickStartUiDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test fun readyChatDoesNotAskAgainWhenSeveralAgentsAreAvailable() {
+        val choices = listOf(ChatAgentOptionUi("a", "A"), ChatAgentOptionUi("b", "B"))
+        val empty = ChatUiState(agents = choices)
+        val progress = QuickStartUiState(QuickStartStep.MESSAGE, visible = true)
+        assertNotNull(chatLanding(progress, empty, {}, {}, {}))
+        assertNull(chatLanding(progress, empty.copy(selectedAgentId = "b"), {}, {}, {}))
+        assertNull(chatLanding(progress, empty.copy(selectedSessionId = "s"), {}, {}, {}))
+    }
 
     @Test fun everyStepActsAndCollapsedSetupCanResume() {
         val step = mutableStateOf(QuickStartStep.MODEL)
@@ -29,11 +42,11 @@ class QuickStartUiDeviceTest {
             QuickStartContent(step.value, collapsed.value, { collapsed.value = it }, { choices++ }, { routes += it })
         } }
         val context = compose.activity
-        val next = context.getString(R.string.quick_start_continue)
-        compose.onNodeWithText(next).performClick()
+        compose.onNodeWithText(context.getString(R.string.chat_setup_model_action)).performClick()
         compose.runOnIdle { step.value = QuickStartStep.AGENT }
-        compose.onNodeWithText(next).performClick()
+        compose.onNodeWithText(context.getString(R.string.chat_setup_agent_action)).performClick()
         compose.runOnIdle { step.value = QuickStartStep.MESSAGE }
+        val next = context.getString(R.string.chat_setup_message_action)
         compose.onNodeWithText(next).performClick()
         compose.onNodeWithText(context.getString(R.string.quick_start_later)).performClick()
         compose.onNodeWithText(next).assertDoesNotExist()

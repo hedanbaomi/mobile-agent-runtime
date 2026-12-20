@@ -50,13 +50,11 @@
     <string name="ui_prompt_44ac51fa" formatted="false">提示词</string>
     <string name="ui_prompt_history_93fee38e" formatted="false">提示词历史</string>
     <string name="ui_prompt_history_s_cb99ff1a">提示词历史（%1$s）</string>
-    <string name="ui_prompt_revision_acf2ff77" formatted="false">提示词修订</string>
     <string name="ui_quick_file_tool_grant_850a14d4" formatted="false">快捷授权文件工具</string>
     <string name="ui_relative_scope_optional_14c79525" formatted="false">相对范围（可选）</string>
     <string name="ui_remove_this_new_grant_4e106b82" formatted="false">移除此新授权</string>
     <string name="ui_resource_bindings_14fb156b" formatted="false">资源绑定</string>
     <string name="ui_resources_ccecd0da" formatted="false">资源</string>
-    <string name="ui_retrieval_mode_ab73f89a" formatted="false">检索模式</string>
     <string name="ui_retrieval_mode_s_14a0ab5e">检索模式：%1$s</string>
     <string name="ui_revision_s_e36588e9">修订版 %1$s</string>
     <string name="ui_save_ec8e6d58" formatted="false">保存</string>
@@ -110,4 +108,11 @@
     <string name="root_workspace_attach" formatted="false">绑定 Root 设备目录</string>
     <string name="root_workspace_only">此智能体使用 Root 工作区：%1$s。其权限在绑定目录时设置。</string>
     <string name="root_workspace_confirm" formatted="false">确认目录及所选权限</string>
+    <string name="agent_setup_no_models">请先在「服务商」中添加对话模型，再回来创建智能体。</string>
+    <string name="agent_setup_basics">填写名称并选择对话模型。保存后，智能体模式将无法更改。</string>
+    <string name="agent_retrieval_explicit">按需检索</string>
+    <string name="agent_retrieval_automatic">自动检索</string>
+    <string name="agent_more_models">更多模型与参数</string>
+    <string name="agent_less_models">收起更多模型与参数</string>
+    <string name="agent_setup_prompt">提示词（可选）</string>
 </resources>

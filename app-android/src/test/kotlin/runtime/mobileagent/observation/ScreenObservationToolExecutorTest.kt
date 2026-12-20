@@ -5,6 +5,7 @@ package runtime.mobileagent.observation
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import runtime.mobileagent.skills.ToolCall
@@ -69,6 +70,48 @@ class ScreenObservationToolExecutorTest {
         val pending = async { e.approve(next.callId) }
         delay(20); pending.cancelAndJoin()
         assertTrue(pending.isCancelled)
+    }
+
+    @Test fun afterSequenceSkipsOldFramesAndStillReactsToRevocation(): Unit = runBlocking {
+        withTimeout(5000) {
+            val p = FakePort()
+            val e = ScreenObservationToolExecutor(p) { true }
+            val call = ToolCall("fresh", "device_wait_for", """{"after_sequence":20,"timeout_ms":4000}""")
+            assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+            val pending = async { e.approve(call.callId) }
+            p.changes.subscriptionCount.first { it > 0 }
+            assertEquals(0, p.reads)
+            repeat(19) { p.changes.value++ }
+            p.access.value = ScreenAccess(false, true, 2)
+            assertTrue(pending.await() is ToolResult.Denied)
+            assertEquals(0, p.reads)
+            assertEquals(0, p.changes.subscriptionCount.value)
+            assertEquals(0, p.access.subscriptionCount.value)
+        }
+    }
+
+    @Test fun eventBurstDuringReadRequiresANewStableMatchingFrame(): Unit = runBlocking {
+        val p = FakePort()
+        var reads = 0
+        val port = object : ScreenObservationPort by p {
+            override suspend fun capture(expectedPackage: String?): ScreenSnapshot {
+                val captured = p.capture(expectedPackage)
+                if (++reads == 1) {
+                    repeat(50) { p.changes.value++ }
+                    return captured.copy(stable = false)
+                }
+                return captured
+            }
+        }
+        val e = ScreenObservationToolExecutor(port) { true }
+        val call = ToolCall("burst", "device_wait_for", """{"after_sequence":0,"text":"first","timeout_ms":2000}""")
+        assertEquals(ToolResult.NeedsApproval, e.invoke(call))
+        val result = e.approve(call.callId) as ToolResult.Value
+        assertTrue(result.json.contains("\"sequence\":51"))
+        assertEquals(2, reads)
+        assertTrue(e.authorizeReplay(call))
+        p.changes.value++
+        assertFalse(e.authorizeReplay(call))
     }
 
     @Test fun invalidFieldsAndBoundedTimeoutDoNotDispatch(): Unit = runBlocking {

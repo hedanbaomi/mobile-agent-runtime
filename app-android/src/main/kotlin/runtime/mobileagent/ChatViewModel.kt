@@ -96,7 +96,17 @@ class ChatViewModel internal constructor(
         this(application, savedStateHandle, ChatRunExecution())
 
     private val container get() = (getApplication<Application>() as MobileAgentApp).container
-    val state = mutableStateOf(ChatUiState())
+    val state = mutableStateOf(ChatUiState(sessionActions = listOf(SessionAction.RENAME, SessionAction.ARCHIVE)))
+    private val titleChanges = ChatTitleChanges()
+    internal val titleEditor = ChatTitleEditor(viewModelScope, storageDispatcher,
+        save = { id, expected, next -> container.conversations.rename(id, expected, next) },
+        onRenamed = { id, title ->
+            val current = state.value
+            val inLoadedPage = current.sessions.any { it.id == id }
+            state.value = current.copy(sessions = titleChanges.rename(current.sessions, id, title))
+            titleSearch.refreshAfterRename(id, inLoadedPage)
+        },
+    )
     val locator = mutableStateOf<EvidenceLocator?>(null)
     val unknownRetry = mutableStateOf<String?>(null)
     private val citations = linkedMapOf<String, Pair<Citation, String>>()
@@ -111,6 +121,20 @@ class ChatViewModel internal constructor(
     private var creationJob: Job? = null
     private var activeSessionCursor: runtime.mobileagent.data.ConversationCursor? = null
     private var archivedSessionCursor: runtime.mobileagent.data.ConversationCursor? = null
+    internal val titleSearch = ChatTitleSearch(viewModelScope, { activeSessionCursor }) { query, cursor ->
+        val names = state.value.agents.associate { it.id to it.label }
+        val app = getApplication<Application>()
+        withContext(storageDispatcher) {
+            container.readChatSessionPage(
+                archived = false,
+                cursor = cursor,
+                names = names,
+                copy = app.sessionLabels(),
+                configurationSnapshotLabel = { app.hostChatText(R.string.chat_configuration_snapshot_label, it) },
+                titleQuery = query,
+            )
+        }
+    }
     private var messageCursor: String? = null
     private val draftCache = object : java.util.LinkedHashMap<runtime.mobileagent.data.ChatDraftOwner, String>(8, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<runtime.mobileagent.data.ChatDraftOwner, String>?) = size > 4
@@ -129,6 +153,7 @@ class ChatViewModel internal constructor(
         ?: savedStateHandle.get<String>("chat.draft.${sessionId ?: "new:$agentId"}").orEmpty()
     private fun invalidateRead() {
         readGeneration++
+        titleChanges.clear()
         readJob?.cancel()
         earlierJob?.cancel()
         sessionPageJob?.cancel()
@@ -196,6 +221,7 @@ class ChatViewModel internal constructor(
         val sourceCitations = LinkedHashMap(citations)
         val legacy = legacyDrafts()
         state.value = state.value.copy(loading = true, loadingEarlierMessages = false)
+        titleChanges.begin()
         readJob = viewModelScope.launch {
             try {
                 withContext(NonCancellable + storageDispatcher) {
@@ -206,6 +232,7 @@ class ChatViewModel internal constructor(
                     val closed = runs.closeOrphanedToolApprovals()
                     val app = getApplication<Application>()
                     val historyCopy = ChatHistoryCopy(
+                        labels = app.sessionLabels(),
                         unconfirmedUserMessageSummary = app.hostChatText(R.string.chat_user_message_saved_unconfirmed),
                         configurationSnapshotLabel = { snapshotPrefix ->
                             app.hostChatText(R.string.chat_configuration_snapshot_label, snapshotPrefix)
@@ -222,12 +249,15 @@ class ChatViewModel internal constructor(
                 archivedSessionCursor = result.archivedCursor
                 messageCursor = result.messageCursor
                 val statusChanged = preserveTerminalStatus || state.value.status != previous.status
-                state.value = result.state.copy(input = if (edit == inputRevision) result.state.input else state.value.input,
+                state.value = result.state.copy(
+                    sessions = titleChanges.merge(result.state.sessions),
+                    input = if (edit == inputRevision) result.state.input else state.value.input,
                     status = if (statusChanged) state.value.status else result.state.status,
                     statusKind = if (statusChanged) state.value.statusKind else result.state.statusKind,
                     inspectorOpen = savedStateHandle.get<Boolean>(INSPECTOR_KEY) ?: false).withInspector()
                 draftCache[draftOwner()] = state.value.input
                 imageDraft.sync()
+                titleSearch.refresh()
                 if (invalidated > 0 && !preserveTerminalStatus) state.value = state.value.copy(
                     status = getApplication<Application>().hostChatText(R.string.chat_approval_invalidated_by_restart), statusKind = "")
                 else if (!preserveTerminalStatus && result.state.selectedSessionId != null && withContext(storageDispatcher) {
@@ -239,6 +269,8 @@ class ChatViewModel internal constructor(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 if (generation == readGeneration) { state.value = state.value.copy(loading = false); fail(failure) }
+            } finally {
+                if (generation == readGeneration) titleChanges.clear()
             }
         }
     }
@@ -248,9 +280,18 @@ class ChatViewModel internal constructor(
         if (sessionPageJob?.isActive == true) return
         val generation = readGeneration
         val names = state.value.agents.associate { it.id to it.label }
+        val app = getApplication<Application>()
         sessionPageJob = viewModelScope.launch {
             try {
-                val (rows, next) = withContext(storageDispatcher) { container.readChatSessionPage(archived, cursor, names) }
+                val (rows, next) = withContext(storageDispatcher) {
+                    container.readChatSessionPage(
+                        archived = archived,
+                        cursor = cursor,
+                        names = names,
+                        copy = app.sessionLabels(),
+                        configurationSnapshotLabel = { app.hostChatText(R.string.chat_configuration_snapshot_label, it) },
+                    )
+                }
                 if (generation != readGeneration) return@launch
                 if (archived) {
                     archivedSessionCursor = next
@@ -259,6 +300,7 @@ class ChatViewModel internal constructor(
                 } else {
                     activeSessionCursor = next
                     state.value = state.value.copy(sessions = (state.value.sessions + rows).distinctBy { it.id }, hasMoreSessions = next != null)
+                    titleSearch.refresh()
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { if (generation == readGeneration) fail(failure) }
@@ -298,7 +340,7 @@ class ChatViewModel internal constructor(
         savedStateHandle[SELECTED_AGENT_KEY] = id
         savedStateHandle.remove<String>(SELECTED_SESSION_KEY)
         state.value = state.value.copy(selectedAgentId = id, selectedSessionId = null, input = peekDraft(null, id), messages = emptyList(), citations = emptyList(),
-            status = getApplication<Application>().hostChatText(R.string.chat_new_session_freezes_configuration), loading = false)
+            status = "", statusKind = "", loading = false)
             .withInspector()
         citations.clear()
         reload()
@@ -355,7 +397,9 @@ class ChatViewModel internal constructor(
 
     fun sessionAction(id: String, action: runtime.mobileagent.feature.chat.SessionAction) {
         when (action) {
-            runtime.mobileagent.feature.chat.SessionAction.ARCHIVE -> changeArchive(id, true)
+            SessionAction.RENAME -> (state.value.sessions.firstOrNull { it.id == id }
+                ?: titleSearch.result.sessions.firstOrNull { it.id == id })?.let(titleEditor::open)
+            SessionAction.ARCHIVE -> changeArchive(id, true)
         }
     }
 
@@ -371,7 +415,13 @@ class ChatViewModel internal constructor(
                 state.value = state.value.copy(status = getApplication<Application>().hostChatText(R.string.chat_archive_state_unchanged))
                 return
             }
-            reload()
+            if (state.value.streaming) {
+                sessionPageJob?.cancel()
+                state.value = state.value.moveSessionDuringRun(id, archived, titleSearch.result.sessions)
+                titleSearch.refresh()
+            } else {
+                reload()
+            }
         } catch (failure: Exception) { fail(failure) }
     }
 
@@ -381,8 +431,9 @@ class ChatViewModel internal constructor(
     }
 
     private fun selectCommittedSession(id: String, knownAgentId: String? = null) {
-        leaveSelectedSession()
         val agent = knownAgentId ?: (state.value.sessions + state.value.archivedSessions).firstOrNull { it.id == id }?.agentId
+            ?: titleSearch.result.sessions.firstOrNull { it.id == id }?.agentId
+        leaveSelectedSession()
         container.uiPreferences.edit().putString("selected-conversation", id).apply()
         savedStateHandle[SELECTED_SESSION_KEY] = id
         state.value = state.value.copy(
@@ -390,7 +441,7 @@ class ChatViewModel internal constructor(
             selectedAgentId = agent,
             input = peekDraft(id, agent),
             messages = emptyList(), citations = emptyList(), hasMoreMessages = false,
-            status = getApplication<Application>().hostChatText(R.string.chat_session_uses_configuration_snapshot),
+            status = "", statusKind = "",
         ).withInspector()
         citations.clear()
         messageCursor = null
@@ -508,6 +559,10 @@ class ChatViewModel internal constructor(
         }
     }
 
+    internal fun answerDisplayedTool(prompt: runtime.mobileagent.feature.chat.ChatToolApprovalUi, approved: Boolean) {
+        if (state.value.pendingTool === prompt) runs.approveTool(approved)
+    }
+
     fun approveTool(approved: Boolean) = runs.approveTool(approved)
     fun cancel() = runs.cancel()
 
@@ -564,15 +619,22 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun refreshMessages(owner: ChatRunOwner) {
-        val messages = withContext(storageDispatcher) { container.conversations.messagePage(owner.conversationId).messages }
-        val ids = messages.map { it.id }.toSet()
-        publishRunState(owner, state.value.copy(messages = state.value.messages.filterNot { it.id in ids } + messages.map(::messageUi)))
+        if (!canProjectRun(owner)) return
+        val streaming = state.value.streaming
+        val messages = withContext(storageDispatcher) {
+            container.conversations.messagePage(owner.conversationId).messages.map { messageUi(it, streaming) }
+        }
+        if (!canProjectRun(owner)) return
+        val ids = messages.mapTo(hashSetOf()) { it.id }
+        publishRunState(owner, state.value.copy(messages = state.value.messages.filterNot { it.id in ids } + messages))
     }
-    private fun messageUi(message: Message): ChatMessageUi {
+    private fun messageUi(message: Message): ChatMessageUi = messageUi(message, state.value.streaming)
+
+    private fun messageUi(message: Message, streaming: Boolean): ChatMessageUi {
         val app = getApplication<Application>()
         return projectChatMessage(
             rawMessage = message,
-            streaming = state.value.streaming,
+            streaming = streaming,
             copy = ChatMessageProjectionCopy(
                 visualBatchAnalyzed = { count -> app.hostChatText(R.string.chat_visual_batch_analyzed, count.toString()) },
                 toolAttachedImages = { count -> app.hostChatText(R.string.chat_tool_attached_images, count.toString()) },

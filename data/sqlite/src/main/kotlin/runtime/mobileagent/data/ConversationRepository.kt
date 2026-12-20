@@ -3,6 +3,8 @@
 
 package runtime.mobileagent.data
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -91,7 +93,37 @@ class ConversationRepository(
     fun listArchived(): List<Conversation> = listByArchive(true)
 
     /** Keyset UI projection. Full durable history remains available to execution and export. */
-    fun page(archived: Boolean = false, after: ConversationCursor? = null, limit: Int = 50): ConversationPage {
+    fun page(archived: Boolean = false, after: ConversationCursor? = null, limit: Int = 50): ConversationPage =
+        queryPage(archived, after, limit, null)
+
+    /** Literal substring search on active titles. Do not touch message bodies or archived chats. */
+    suspend fun searchActiveTitles(query: String, after: ConversationCursor? = null, limit: Int = 50): ConversationPage {
+        require(query.isNotBlank() && '\u0000' !in query && limit in 1..100)
+        val needle = query.trim()
+        // SQLite lower() handles ASCII only. For other cased scripts use the same Unicode
+        // comparison as the drawer, visiting bounded pages and checking cancellation between reads.
+        if (needle.none { it.isSurrogate() || (it.code > 127 && it.lowercaseChar() != it.uppercaseChar()) }) {
+            return queryPage(false, after, limit, needle)
+        }
+        var cursor = after
+        val hits = mutableListOf<Conversation>()
+        do {
+            currentCoroutineContext().ensureActive()
+            val batch = page(archived = false, after = cursor, limit = 100)
+            for (row in batch.conversations) {
+                if (!row.title.contains(needle, ignoreCase = true)) continue
+                if (hits.size == limit) {
+                    val last = hits.last()
+                    return ConversationPage(hits, ConversationCursor(last.updatedAt, last.id))
+                }
+                hits += row
+            }
+            cursor = batch.nextCursor
+        } while (cursor != null)
+        return ConversationPage(hits, null)
+    }
+
+    private fun queryPage(archived: Boolean, after: ConversationCursor?, limit: Int, title: String?): ConversationPage {
         require(limit in 1..100)
         val args = mutableListOf<Any?>(if (archived) 1 else 0)
         val cursor = if (after == null) "" else {
@@ -99,8 +131,19 @@ class ConversationRepository(
             args.addAll(listOf(after.updatedAt, after.updatedAt, after.id))
             " AND (updated_at < ? OR (updated_at = ? AND id > ?))"
         }
+        // SQLite lower() folds ASCII, while CJK text, '%' and '_' are matched literally.
+        val filter = if (title == null) "" else {
+            args += title
+            // The drawer also folds dotted/dotless I, long S and the Kelvin sign into
+            // ASCII. Apply only the necessary constant expressions. User text stays bound.
+            var folded = "lower(title)"
+            if (title.contains('i', ignoreCase = true)) folded = "replace(replace($folded,'İ','i'),'ı','i')"
+            if (title.contains('s', ignoreCase = true)) folded = "replace($folded,'ſ','s')"
+            if (title.contains('k', ignoreCase = true)) folded = "replace($folded,'K','k')"
+            " AND instr($folded,lower(?))>0"
+        }
         args += limit + 1
-        val rows = db.query("SELECT * FROM conversations WHERE archived=?$cursor ORDER BY updated_at DESC,id LIMIT ?", args)
+        val rows = db.query("SELECT * FROM conversations WHERE archived=?$cursor$filter ORDER BY updated_at DESC,id LIMIT ?", args)
             .map { it.toConversation() }
         val visible = rows.take(limit)
         return ConversationPage(visible, visible.lastOrNull()?.takeIf { rows.size > limit }?.let { ConversationCursor(it.updatedAt, it.id) })
@@ -109,6 +152,19 @@ class ConversationRepository(
     private fun listByArchive(archived: Boolean): List<Conversation> =
         db.query("SELECT * FROM conversations WHERE archived=? ORDER BY updated_at DESC,id", listOf(if (archived) 1 else 0))
             .map { it.toConversation() }
+
+    /** Edit only the visible title. An old dialog must not overwrite a later edit or revive an archive. */
+    fun rename(id: String, expectedTitle: String, title: String): Boolean = db.transaction {
+        requireId(id, "conversationId")
+        val next = title.trim()
+        requireText(next, "title")
+        require(next.length <= 96 && next.none { it.isISOControl() }) { "Invalid conversation title" }
+        val current = get(id) ?: return@transaction false
+        if (current.archived || current.title != expectedTitle) return@transaction false
+        db.execute("UPDATE conversations SET title=? WHERE id=? AND title=? AND archived=0",
+            listOf(next, id, expectedTitle))
+        get(id)?.title == next
+    }
 
     /** Archive changes visibility only, never transcript, snapshot or message timestamps. */
     fun setArchived(id: String, archived: Boolean): Boolean = db.transaction {

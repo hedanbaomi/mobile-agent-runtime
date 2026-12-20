@@ -285,8 +285,7 @@ internal class ChatRuntimeEvents internal constructor(
                                 checkpoint()
                                 val runtimeInvocationId = invocationId(event.callId, event.name) ?: InternalRequestIds.new()
                                 val persistedDecision = withContext(Dispatchers.IO) {
-                                    runs.invocations(runId)
-                                        .firstOrNull { it.invocationId == runtimeInvocationId }?.permissionDecision
+                                    runs.invocationPermissionDecision(runId, runtimeInvocationId)
                                 }
                                 val invocation = (invocations[runtimeInvocationId] ?: ToolInvocation(runtimeInvocationId, runId,
                                     event.callId, event.name, observed[event.callId]?.argumentsJson ?: "{}", createdAt = Utc.nowIso()))

@@ -18,7 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 
 /** Host supplied action list is extensible without changing either session-list renderer. */
-enum class SessionAction { ARCHIVE }
+enum class SessionAction { RENAME, ARCHIVE }
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
@@ -37,7 +37,10 @@ internal fun SessionActionItem(
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             actions.forEach { action ->
                 DropdownMenuItem(
-                    text = { Text(when (action) { SessionAction.ARCHIVE -> if (zh) "归档" else "Archive" }) },
+                    text = { Text(when (action) {
+                        SessionAction.RENAME -> androidx.compose.ui.res.stringResource(R.string.chat_rename)
+                        SessionAction.ARCHIVE -> if (zh) "归档" else "Archive"
+                    }) },
                     modifier = Modifier.testTag("session.action.${action.name}.$sessionId"),
                     onClick = { menuOpen = false; onAction(sessionId, action) },
                 )

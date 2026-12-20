@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -422,7 +425,7 @@ private fun AgentListPane(state: AgentsUiState, actions: AgentsActions, modifier
             Text(stringResource(R.string.character_card_open))
         }
         if (state.characterImportBusy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-        OutlinedTextField(
+        if (state.agents.isNotEmpty() || state.query.isNotEmpty()) OutlinedTextField(
             state.query,
             actions.onQuery,
             label = { Text(stringResource(R.string.ui_filter_agents_3b62b75b)) },
@@ -618,7 +621,7 @@ private fun AgentSummary(state: AgentsUiState, actions: AgentsActions) {
                 )
             }
         }
-        Text(stringResource(R.string.ui_retrieval_mode_s_14a0ab5e, (editor.retrievalMode)), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+        Text(stringResource(R.string.ui_retrieval_mode_s_14a0ab5e, retrievalLabel(editor.retrievalMode)), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
         OutlinedButton(onClick = actions.onSnapshot, modifier = Modifier.padding(top = 8.dp).testTag(AgentTestTags.SNAPSHOT)) {
             Text(stringResource(R.string.ui_start_a_new_conversation_with_this_014ebfd6))
         }
@@ -795,7 +798,7 @@ private fun AgentEditorPage(
     modifier: Modifier,
 ) {
     Surface(modifier.fillMaxSize().testTag("agents.editor.page")) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             AgentEditorFields(
                 editor = editor,
                 actions = actions,
@@ -847,128 +850,149 @@ private fun AgentEditorFields(
         modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                OutlinedTextField(
-                    editor.name,
-                    { actions.onEditorChange(editor.copy(name = it)) },
-                    label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) },
-                    modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.NAME),
-                )
-                AgentEditorModeSection(editor, actions)
-                OutlinedTextField(
-                    editor.prompt,
-                    { actions.onEditorChange(editor.copy(prompt = it)) },
-                    label = { Text(stringResource(R.string.ui_prompt_revision_acf2ff77)) },
-                    minLines = 5,
-                    modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.PROMPT),
-                )
-                var showPromptHistory by androidx.compose.runtime.saveable.rememberSaveable(editor.id) { mutableStateOf(false) }
-                CharacterCardEditorFields(editor, actions, zh)
-                TextButton(onClick = { showPromptHistory = !showPromptHistory }) {
-                    Text(stringResource(R.string.ui_prompt_history_s_cb99ff1a, (editor.promptRevisions.size)))
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (editor.id == null) {
+            val hasModel = editor.modelOptions.any { it.isChatOption() }
+            Text(
+                stringResource(if (hasModel) R.string.agent_setup_basics else R.string.agent_setup_no_models),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.testTag("agents.editor.setup"),
+            )
+        }
+        OutlinedTextField(
+            editor.name,
+            { actions.onEditorChange(editor.copy(name = it)) },
+            label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) },
+            modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.NAME),
+        )
+        RoleDropdown(if (zh) "对话" else "Chat", editor.chatModelId, editor.modelOptions, "CHAT", zh) { actions.onEditorChange(editor.copy(chatModelId = it)) }
+        AgentEditorModeSection(editor, actions)
+        OutlinedTextField(
+            editor.prompt,
+            { actions.onEditorChange(editor.copy(prompt = it)) },
+            label = { Text(stringResource(R.string.agent_setup_prompt)) },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.PROMPT),
+        )
+        var showPromptHistory by androidx.compose.runtime.saveable.rememberSaveable(editor.id) { mutableStateOf(false) }
+        CharacterCardEditorFields(editor, actions, zh)
+        if (editor.promptRevisions.isNotEmpty()) {
+            TextButton(onClick = { showPromptHistory = !showPromptHistory }) {
+                Text(stringResource(R.string.ui_prompt_history_s_cb99ff1a, (editor.promptRevisions.size)))
+            }
+            if (showPromptHistory) editor.promptRevisions.filter { !it.active }.forEach { revision ->
+                TextButton(onClick = { actions.onRestorePrompt(revision.id) }) {
+                    Text(stringResource(R.string.ui_load_r_s_s_a0b0fd26, (revision.revision), (revision.label)))
                 }
-                if (showPromptHistory) editor.promptRevisions.filter { !it.active }.forEach { revision ->
-                    TextButton(onClick = { actions.onRestorePrompt(revision.id) }) {
-                        Text(stringResource(R.string.ui_load_r_s_s_a0b0fd26, (revision.revision), (revision.label)))
-                    }
-                }
-                OutlinedTextField(editor.retrievalMode, { actions.onEditorChange(editor.copy(retrievalMode = it)) }, label = { Text(stringResource(R.string.ui_retrieval_mode_ab73f89a)) }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        var moreModels by rememberSaveable(editor.id) {
+            mutableStateOf(editor.visionModelId != null || editor.rerankerModelId != null || editor.parameters.isNotEmpty())
+        }
+        TextButton(
+            onClick = { moreModels = !moreModels },
+            modifier = Modifier.fillMaxWidth().testTag("agents.editor.moreModels"),
+        ) {
+            Text(stringResource(if (moreModels) R.string.agent_less_models else R.string.agent_more_models))
+        }
+        if (moreModels) {
+            RoleDropdown(if (zh) "视觉（可选）" else "Vision (optional)", editor.visionModelId, editor.modelOptions, "VISION", zh) { actions.onEditorChange(editor.copy(visionModelId = it)) }
+            if (editor.modelOptions.any { it.role.equals("RERANKER", true) }) {
+                RoleDropdown(if (zh) "重排" else "Reranker", editor.rerankerModelId, editor.modelOptions, "RERANKER", zh) { actions.onEditorChange(editor.copy(rerankerModelId = it)) }
+            }
+            Text(stringResource(R.string.ui_parameters_af94b2b3), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            val parameterNames = (editor.parameterSchema + editor.parameters.keys).distinct()
+            if (parameterNames.isEmpty()) Text(stringResource(R.string.ui_parameter_schema_unavailable_no_override_fiel_4f661441), style = MaterialTheme.typography.bodySmall)
+            parameterNames.forEach { name ->
+                OutlinedTextField(
+                    value = editor.parameters[name].orEmpty(),
+                    onValueChange = { actions.onEditorChange(editor.copy(parameters = editor.parameters + (name to it))) },
+                    label = { Text(name) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        RetrievalModePicker(editor, actions)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = editor.webSearchEnabled,
+                onCheckedChange = { actions.onEditorChange(editor.copy(webSearchEnabled = it)) },
+                modifier = Modifier.testTag("agents.editor.web_search"),
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(stringResource(R.string.ui_allow_web_search_7d0fa1ad))
+                Text(
+                    stringResource(R.string.ui_use_the_configured_search_service_without_92bc0ab7),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().testTag(AgentTestTags.SKIP_TOOL_CONFIRMATIONS), verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = editor.skipToolConfirmations,
+                onCheckedChange = { actions.onEditorChange(editor.copy(skipToolConfirmations = it)) },
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(stringResource(R.string.ui_skip_tool_run_confirmations_e4481e04))
+                Text(
+                    stringResource(R.string.ui_new_conversations_can_run_tools_without_a6129257),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().testTag(AgentTestTags.SKIP_ROOT_READ_CONFIRMATIONS), verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = editor.skipRootReadConfirmations,
+                onCheckedChange = { actions.onEditorChange(editor.copy(skipRootReadConfirmations = it)) },
+            )
+            Column(Modifier.padding(start = 12.dp)) {
+                Text(stringResource(R.string.agents_root_read_skip_label))
+                Text(
+                    stringResource(R.string.agents_root_read_skip_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        AgentContextPolicyCard(editor = editor, actions = actions, zh = zh, modifier = Modifier.padding(top = 8.dp))
+        Column(Modifier.fillMaxWidth().testTag(AgentTestTags.RESOURCES)) {
+            Text(stringResource(R.string.ui_resource_bindings_14fb156b), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+            if (editor.resourceBindings.isEmpty()) Text(stringResource(R.string.ui_no_knowledge_bases_or_skills_are_e2526f0c), style = MaterialTheme.typography.bodySmall)
+            editor.resourceBindings.forEach { binding ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = editor.webSearchEnabled,
-                        onCheckedChange = { actions.onEditorChange(editor.copy(webSearchEnabled = it)) },
-                        modifier = Modifier.testTag("agents.editor.web_search"),
+                    Checkbox(
+                        checked = binding.active,
+                        onCheckedChange = { actions.onToggleResource(binding.id, it) },
+                        enabled = binding.selectable && binding.available,
+                        modifier = Modifier.testTag("agents.resource.checkbox.${binding.id}"),
                     )
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text(stringResource(R.string.ui_allow_web_search_7d0fa1ad))
-                        Text(
-                            stringResource(R.string.ui_use_the_configured_search_service_without_92bc0ab7),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    Column(Modifier.weight(1f)) {
+                        Text(binding.name)
+                        Text("${binding.type} · ${binding.permissionSummary}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (binding.type == "skill" && binding.enabled && !binding.available) {
+                        TextButton(
+                            onClick = { actions.onToggleResource(binding.id, false) },
+                            modifier = Modifier.testTag("agents.resource.unbind.${binding.id}"),
+                        ) { Text(stringResource(R.string.ui_unlink_7882f235)) }
                     }
                 }
-                Row(Modifier.fillMaxWidth().testTag(AgentTestTags.SKIP_TOOL_CONFIRMATIONS), verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = editor.skipToolConfirmations,
-                        onCheckedChange = { actions.onEditorChange(editor.copy(skipToolConfirmations = it)) },
-                    )
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text(stringResource(R.string.ui_skip_tool_run_confirmations_e4481e04))
-                        Text(
-                            stringResource(R.string.ui_new_conversations_can_run_tools_without_a6129257),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                Row(Modifier.fillMaxWidth().testTag(AgentTestTags.SKIP_ROOT_READ_CONFIRMATIONS), verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = editor.skipRootReadConfirmations,
-                        onCheckedChange = { actions.onEditorChange(editor.copy(skipRootReadConfirmations = it)) },
-                    )
-                    Column(Modifier.padding(start = 12.dp)) {
-                        Text(stringResource(R.string.agents_root_read_skip_label))
-                        Text(
-                            stringResource(R.string.agents_root_read_skip_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-                Text(stringResource(R.string.ui_model_roles_fc5da317), style = MaterialTheme.typography.titleMedium)
-                RoleDropdown(if (zh) "对话" else "Chat", editor.chatModelId, editor.modelOptions, "CHAT", zh) { actions.onEditorChange(editor.copy(chatModelId = it)) }
-                RoleDropdown(if (zh) "视觉（可选）" else "Vision (optional)", editor.visionModelId, editor.modelOptions, "VISION", zh) { actions.onEditorChange(editor.copy(visionModelId = it)) }
-                if (editor.modelOptions.any { it.role.equals("RERANKER", true) }) {
-                    RoleDropdown(if (zh) "重排" else "Reranker", editor.rerankerModelId, editor.modelOptions, "RERANKER", zh) { actions.onEditorChange(editor.copy(rerankerModelId = it)) }
-                }
-                Text(stringResource(R.string.ui_parameters_af94b2b3), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                val parameterNames = (editor.parameterSchema + editor.parameters.keys).distinct()
-                if (parameterNames.isEmpty()) Text(stringResource(R.string.ui_parameter_schema_unavailable_no_override_fiel_4f661441), style = MaterialTheme.typography.bodySmall)
-                parameterNames.forEach { name ->
-                    OutlinedTextField(
-                        value = editor.parameters[name].orEmpty(),
-                        onValueChange = { actions.onEditorChange(editor.copy(parameters = editor.parameters + (name to it))) },
-                        label = { Text(name) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                AgentContextPolicyCard(editor = editor, actions = actions, zh = zh, modifier = Modifier.padding(top = 8.dp))
-                Column(Modifier.fillMaxWidth().testTag(AgentTestTags.RESOURCES)) {
-                    Text(stringResource(R.string.ui_resource_bindings_14fb156b), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                    if (editor.resourceBindings.isEmpty()) Text(stringResource(R.string.ui_no_knowledge_bases_or_skills_are_e2526f0c), style = MaterialTheme.typography.bodySmall)
-                    editor.resourceBindings.forEach { binding ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = binding.active,
-                                onCheckedChange = { actions.onToggleResource(binding.id, it) },
-                                enabled = binding.selectable && binding.available,
-                                modifier = Modifier.testTag("agents.resource.checkbox.${binding.id}"),
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(binding.name)
-                                Text("${binding.type} · ${binding.permissionSummary}", style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (binding.type == "skill" && binding.enabled && !binding.available) {
-                                TextButton(
-                                    onClick = { actions.onToggleResource(binding.id, false) },
-                                    modifier = Modifier.testTag("agents.resource.unbind.${binding.id}"),
-                                ) { Text(stringResource(R.string.ui_unlink_7882f235)) }
-                            }
-                        }
-                    }
-                }
-                AgentWorkspaceAccessCard(editor.workspaceAccess, actions, zh, modifier = Modifier.padding(top = 8.dp))
-                AgentDefaultWorkspaceCard(
-                    editor = editor,
-                    actions = actions,
-                    zh = zh,
-                    enabled = grantStoreAvailable && grantStoreError == null && !workspaceSelectionBusy,
-                )
-                AgentGrantEditor(
-                    editor = editor,
-                    actions = actions,
-                    zh = zh,
-                    grantStoreAvailable = grantStoreAvailable,
-                    grantStoreError = grantStoreError,
-                )
+            }
+        }
+        AgentWorkspaceAccessCard(editor.workspaceAccess, actions, zh, modifier = Modifier.padding(top = 8.dp))
+        AgentDefaultWorkspaceCard(
+            editor = editor,
+            actions = actions,
+            zh = zh,
+            enabled = grantStoreAvailable && grantStoreError == null && !workspaceSelectionBusy,
+        )
+        AgentGrantEditor(
+            editor = editor,
+            actions = actions,
+            zh = zh,
+            grantStoreAvailable = grantStoreAvailable,
+            grantStoreError = grantStoreError,
+        )
     }
 }
 
@@ -1656,6 +1680,41 @@ private fun SkillBindingDropdown(
     }
 }
 
+// A primary binding must satisfy AgentRepository.requireBindings, even for multimodal endpoints.
+private fun AgentModelOptionUi.isChatOption() = role.equals("CHAT", true)
+
+@Composable
+private fun retrievalLabel(mode: String) = when (mode) {
+    "explicit" -> stringResource(R.string.agent_retrieval_explicit)
+    "automatic" -> stringResource(R.string.agent_retrieval_automatic)
+    else -> mode
+}
+
+@Composable
+private fun RetrievalModePicker(editor: AgentEditorUi, actions: AgentsActions) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth().testTag("agents.editor.retrieval"),
+        ) {
+            Text(stringResource(R.string.ui_retrieval_mode_s_14a0ab5e, retrievalLabel(editor.retrievalMode)))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf("explicit", "automatic").forEach { mode ->
+                DropdownMenuItem(
+                    text = { Text(retrievalLabel(mode)) },
+                    onClick = {
+                        open = false
+                        actions.onEditorChange(editor.copy(retrievalMode = mode))
+                    },
+                    modifier = Modifier.testTag("agents.editor.retrieval.$mode"),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun RoleDropdown(
     label: String,
@@ -1667,7 +1726,7 @@ private fun RoleDropdown(
 ) {
     var expanded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val matching = when (role.uppercase()) {
-        "CHAT" -> options.filter { it.role.equals("CHAT", true) || it.role.equals("VISION", true) }
+        "CHAT" -> options.filter { it.isChatOption() }
         "VISION" -> options.filter { it.role.equals("VISION", true) || "image" in it.capabilities }
         "RERANKER" -> options.filter { it.role.equals("RERANKER", true) }
         else -> emptyList()

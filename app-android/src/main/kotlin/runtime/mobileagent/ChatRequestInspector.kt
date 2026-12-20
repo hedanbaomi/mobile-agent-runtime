@@ -18,7 +18,7 @@ internal fun SharedPreferences.hadRequestPreview(sessionId: String?): Boolean =
     !sessionId.isNullOrBlank() && getBoolean(PREVIEW_HINT_PREFIX + sessionId, false)
 
 internal fun SharedPreferences.rememberRequestPreview(sessionId: String) {
-    edit().putBoolean(PREVIEW_HINT_PREFIX + sessionId, true).apply()
+    if (!hadRequestPreview(sessionId)) edit().putBoolean(PREVIEW_HINT_PREFIX + sessionId, true).apply()
 }
 
 /** Main-thread request content, scoped to a conversation and its Agent. Only the prepared hint survives restart. */

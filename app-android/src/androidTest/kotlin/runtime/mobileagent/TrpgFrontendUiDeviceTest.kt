@@ -272,7 +272,6 @@ class TrpgFrontendUiDeviceTest {
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
             MobileAgentTheme(mode = theme) {
                 Column(Modifier.width(320.dp).height(height.dp).systemBarsPadding().imePadding()) {
-                    if (realChat) WorldBookChatBar(c, selected, streaming, tick, true) {}
                     TrpgChatBar(c, selected, streaming, archived, tick, true) { inserted = it }
                     if (realChat) {
                         ConversationScreen(

@@ -3,7 +3,12 @@
 
 package runtime.mobileagent
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -87,7 +92,7 @@ class ReleaseGateUiDeviceTest {
     fun drawerReachesEveryTopLevelDestinationDirectly() {
         try {
             System.err.println("[MAR-NAV-PROBE] body-enter")
-            waitForText("对话", "Chat")
+            waitForChatTitle()
             listOf(
                 "knowledge" to ("知识" to "Knowledge"),
                 "providers" to ("服务商" to "Providers"),
@@ -97,8 +102,11 @@ class ReleaseGateUiDeviceTest {
                 "inspector" to ("请求检查器" to "Request inspector"),
             ).forEach { (route, labels) ->
                 openDrawer()
-                compose.onNodeWithTag("global.drawer")
-                    .performScrollToNode(hasTestTag("global.drawer.navigation.$route"))
+                if (route != "settings") {
+                    compose.onNodeWithTag("global.drawer")
+                        .performScrollToNode(hasTestTag("global.drawer.navigation.$route"))
+                }
+                // Settings is pinned independently of the history scroll position.
                 compose.onNodeWithTag("global.drawer.navigation.$route")
                     .assertExists().assertHasClickAction().performClick()
                 waitForText(labels.first, labels.second)
@@ -116,7 +124,7 @@ class ReleaseGateUiDeviceTest {
 
     @Test
     fun drawerLabelsDoNotCountAsTheDestinationTitle() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         openDrawer()
         compose.onNodeWithTag("global.drawer")
             .performScrollToNode(hasTestTag("global.drawer.navigation.providers"))
@@ -129,15 +137,13 @@ class ReleaseGateUiDeviceTest {
 
     @Test
     fun aboutIsReachedThroughSettingsAndReturnsThere() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         openDrawer()
         assertTrue(
             compose.onAllNodesWithTag("global.drawer.navigation.about", useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty(),
         )
-        compose.onNodeWithTag("global.drawer")
-            .performScrollToNode(hasTestTag("global.drawer.navigation.settings"))
-        compose.onNodeWithTag("global.drawer.navigation.settings").performClick()
+        compose.onNodeWithTag("global.drawer.navigation.settings").assertIsDisplayed().performClick()
         waitForText("设置", "Settings")
         compose.onNodeWithTag("settings.open_about")
             .performScrollTo().assertHasClickAction().performClick()
@@ -150,7 +156,7 @@ class ReleaseGateUiDeviceTest {
 
     @Test
     fun topLevelShowsMenuWhileAgentEditorShowsBack() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         assertMenuShownAndBackAbsent()
 
         openDrawer()
@@ -188,12 +194,12 @@ class ReleaseGateUiDeviceTest {
             activity.onBackPressedDispatcher.onBackPressed()
             assertFalse(activity.isFinishing)
         }
-        waitForText("对话", "Chat")
+        waitForChatTitle()
     }
 
     @Test
     fun systemBackFromTopLevelReturnsTowardChatWithoutFinishingActivity() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         openDrawer()
         compose.onNodeWithTag("global.drawer")
             .performScrollToNode(hasTestTag("global.drawer.navigation.providers"))
@@ -204,17 +210,25 @@ class ReleaseGateUiDeviceTest {
             activity.onBackPressedDispatcher.onBackPressed()
             assertFalse(activity.isFinishing)
         }
-        waitForText("对话", "Chat")
+        waitForChatTitle()
     }
 
     @Test
     fun knowledgeImportEntrypointsAreReachable() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         openDrawer()
         compose.onNodeWithTag("global.drawer")
             .performScrollToNode(hasTestTag("global.drawer.navigation.knowledge"))
         compose.onNodeWithTag("global.drawer.navigation.knowledge").performClick()
         waitForText("知识", "Knowledge")
+        // On a populated phone, recent batches take precedence on a narrow screen.
+        // Open the same management panel a user sees before checking the three import actions.
+        val files = hasText("添加文件") or hasText("Add files")
+        val manage = hasText("管理知识库") or hasText("Manage libraries")
+        compose.waitUntil(15_000) { compose.onAllNodes(files or manage).fetchSemanticsNodes().isNotEmpty() }
+        if (compose.onAllNodes(files).fetchSemanticsNodes().isEmpty()) {
+            compose.onNode(manage).performScrollTo().assertIsDisplayed().performClick()
+        }
         localized("添加文件", "Add files").assertExists().assertHasClickAction()
         localized("导入文件夹", "Import folder").assertExists().assertHasClickAction()
         localized("导入 ZIP", "Import ZIP").assertExists().assertHasClickAction()
@@ -223,7 +237,7 @@ class ReleaseGateUiDeviceTest {
 
     @Test
     fun announcementPageDoesNotLeakFeedConfiguration() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         openDrawer()
         compose.onNodeWithTag("global.drawer")
             .performScrollToNode(hasTestTag("global.drawer.navigation.news"))
@@ -236,10 +250,10 @@ class ReleaseGateUiDeviceTest {
 
     @Test
     fun topBarLeadingActionNeverCoversItsTitle() {
-        waitForText("对话", "Chat")
+        waitForChatTitle()
         val menuBounds = compose.onNodeWithTag("global.shell.navigation.menu")
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val titleBounds = compose.onNodeWithTag("global.shell.title")
+        val titleBounds = compose.onNodeWithTag("global.shell.title", useUnmergedTree = true)
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(
             "shell menu must not cover its title",
@@ -295,9 +309,9 @@ class ReleaseGateUiDeviceTest {
         try {
             val environment = compose.javaClass.getDeclaredField("environment")
                 .apply { isAccessible = true }.get(compose)
-            val handler = Class.forName("androidx.compose.ui.test.AndroidComposeUiTestEnvironment")
+            val handler = requireNotNull(Class.forName("androidx.compose.ui.test.AndroidComposeUiTestEnvironment")
                 .getDeclaredField("coroutineExceptionHandler")
-                .apply { isAccessible = true }.get(environment)
+                .apply { isAccessible = true }.get(environment))
             val pending = synchronized(handler) {
                 handler.javaClass.getDeclaredField("exception")
                     .apply { isAccessible = true }.get(handler) as? Throwable
@@ -319,8 +333,7 @@ class ReleaseGateUiDeviceTest {
         }
         compose.onNodeWithTag("global.shell.navigation.menu").performClick()
         compose.waitUntil(15_000) {
-            compose.onAllNodesWithTag("global.drawer.modal", useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty()
+            compose.onNodeWithTag("global.drawer.modal", useUnmergedTree = true).isDisplayed()
         }
         compose.onNodeWithTag("global.drawer.modal").assertIsDisplayed()
     }
@@ -332,6 +345,19 @@ class ReleaseGateUiDeviceTest {
             compose.onAllNodesWithTag("global.shell.navigation.back", useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty(),
         )
+    }
+
+    private fun waitForChatTitle() {
+        // An existing chat shows the active agent instead of a second generic "Chat" heading.
+        // Require a visible title in the real conversation bar even with a populated history.
+        val nonBlank = SemanticsMatcher("non-empty agent label") {
+            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text.isNotBlank() } == true
+        }
+        val agent = hasAnyAncestor(hasTestTag("conversation.context")) and nonBlank
+        val title = hasTestTag("global.shell.title") and hasAnyAncestor(hasTestTag("conversation.topBar")) and
+            (agent or hasText("对话") or hasText("Chat"))
+        compose.waitUntil(15_000) { compose.onNode(title, useUnmergedTree = true).isDisplayed() }
+        compose.waitForIdle()
     }
 
     private fun waitForText(chinese: String, english: String) {
@@ -348,7 +374,8 @@ class ReleaseGateUiDeviceTest {
 
     private fun hasDestinationTitle(chinese: String, english: String): Boolean =
         compose.onAllNodes(
-            hasTestTag("global.shell.title") and (hasText(chinese) or hasText(english)),
+            hasTestTag("global.shell.title") and !hasAnyAncestor(hasTestTag("conversation.topBar")) and
+                (hasText(chinese) or hasText(english)),
             useUnmergedTree = true,
         ).fetchSemanticsNodes().isNotEmpty()
 

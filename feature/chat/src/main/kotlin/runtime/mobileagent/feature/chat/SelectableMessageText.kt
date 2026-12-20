@@ -24,17 +24,22 @@ internal fun SelectableMessageText(
     markers: Map<String, ReplyCitationMarker>,
     onCitation: (String) -> Unit,
 ) {
-    // A primary-colored highlight disappears on the light theme's primary-colored bubble.
-    val colors = if (role.equals("user", true) && userInk.luminance() > 0.5f) {
-        val scrim = MaterialTheme.colorScheme.scrim
-        TextSelectionColors(handleColor = scrim, backgroundColor = scrim.copy(alpha = 0.85f))
+    // Choose selection ink for the actual outgoing surface, including the optional blue theme.
+    val colors = if (role.equals("user", true)) {
+        val background = when {
+            userInk.luminance() > 0.5f -> Color(0xFF497493)
+            userInk == Color(0xFF003B52) -> Color(0xFFB9EBFF)
+            else -> Color(0xFF708BB0)
+        }
+        TextSelectionColors(handleColor = MaterialTheme.colorScheme.primary, backgroundColor = background)
     } else LocalTextSelectionColors.current
 
     CompositionLocalProvider(LocalTextSelectionColors provides colors) {
         SelectionContainer {
-            val modifier = Modifier.padding(top = 4.dp)
+            val modifier = if (role.equals("user", true)) Modifier else Modifier.padding(top = 4.dp)
             if (role.equals("assistant", true)) MarkdownText(text, modifier, markers, onCitation)
-            else Text(text, modifier)
+            else Text(text, modifier, color = if (role.equals("user", true)) userInk else Color.Unspecified,
+                style = MaterialTheme.typography.bodyLarge)
         }
     }
 }

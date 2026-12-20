@@ -11,13 +11,13 @@ import kotlinx.serialization.json.*
  * the follow-up read it asks for.  It lives beside the action executor so that the
  * executor states the action fact while this collaborator owns the observation fact.
  */
-internal data class ScreenObserveAfter(val packageName: String?, val text: String?, val timeoutMs: Long?) {
+internal data class ScreenObserveAfter(val packageName: String?, val text: String?, val timeoutMs: Long?, val compact: Boolean) {
     /** Any condition waits; an empty object only takes one fresh capture. */
     val conditional: Boolean get() = packageName != null || text != null || timeoutMs != null
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 5000L
-        private val KEYS = setOf("package_name", "text", "timeout_ms")
+        private val KEYS = setOf("package_name", "text", "timeout_ms", "compact")
 
         /**
          * Strictly parses the optional object: null when the option is absent, and a
@@ -41,7 +41,7 @@ internal data class ScreenObserveAfter(val packageName: String?, val text: Strin
                 require(!p.isString)
                 p.longOrNull?.also { ms -> require(ms in 1..10_000) } ?: error("Invalid timeout")
             }
-            return ScreenObserveAfter(packageName, waitText, timeout)
+            return ScreenObserveAfter(packageName, waitText, timeout, plan.compactRequested())
         }
     }
 }
@@ -69,7 +69,7 @@ internal class ScreenFollowUpRead(
                 ScreenObservationWait.await(channel, admitted, authorized, plan.packageName, plan.text, baseline,
                     plan.timeoutMs ?: ScreenObserveAfter.DEFAULT_TIMEOUT_MS)
             } else {
-                // An empty object asks for one fresh observation, not for a wait.
+                // Format options alone still request one fresh observation.
                 channel.capture(plan.packageName)
             }
         } catch (cancel: CancellationException) {
@@ -83,10 +83,8 @@ internal class ScreenFollowUpRead(
         if (snapshot == null) return refused("timeout")
         // Re-checked after the read: an authorization that lapsed during the wait withholds it.
         if (!authorized()) return refused("withheld", ScreenObservationWait.ACCESS_CHANGED)
-        val json = ScreenObservationToolExecutor.render(snapshot, matched = if (plan.conditional) true else null)
-        if (json.toByteArray(Charsets.UTF_8).size > ScreenObservationWait.RESULT_LIMIT_BYTES) {
-            return refused("unavailable", "SCREEN_RESULT_LIMIT")
-        }
+        val json = ScreenObservationToolExecutor.render(snapshot, plan.compact, matched = if (plan.conditional) true else null)
+            ?: return refused("unavailable", "SCREEN_RESULT_LIMIT")
         return ScreenFollowUpOutcome(json, snapshot.sequence, snapshot.stable && snapshot.observationId != null)
     }
 

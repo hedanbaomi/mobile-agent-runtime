@@ -4,6 +4,8 @@
 package runtime.mobileagent.feature.agents
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -27,6 +31,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,7 +203,10 @@ fun WorkspacePickerScreen(
 ) {
     val zh = chinese
     CompositionLocalProvider(LocalWorkspaceChinese provides chinese) {
+    val pickerList = rememberSaveable(state.breadcrumbs, saver = LazyListState.Saver) { LazyListState() }
+    val recents = state.recentWorkspaces.takeUnless { state.browsingSubdirectory() }.orEmpty()
     LazyColumn(
+        state = pickerList,
         modifier = modifier.fillMaxSize().testTag(WorkspacePickerTestTags.SCREEN),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -218,6 +227,7 @@ fun WorkspacePickerScreen(
                     }
                     OutlinedButton(
                         onClick = actions.onRefresh,
+                        enabled = state.canNavigate(),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag(WorkspacePickerTestTags.REFRESH),
@@ -228,6 +238,7 @@ fun WorkspacePickerScreen(
                 if (state.showsSafFallbackButton()) {
                     OutlinedButton(
                         onClick = actions.onUseSafFallback,
+                        enabled = state.canNavigate(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 8.dp)
@@ -253,6 +264,7 @@ fun WorkspacePickerScreen(
                         )
                         OutlinedButton(
                             onClick = actions.onUseSafFallback,
+                            enabled = state.canNavigate(),
                             modifier = Modifier
                                 .padding(top = 8.dp)
                                 .heightIn(min = 48.dp)
@@ -278,6 +290,7 @@ fun WorkspacePickerScreen(
                         )
                         OutlinedButton(
                             onClick = actions.onUseSafFallback,
+                            enabled = state.canNavigate(),
                             modifier = Modifier
                                 .padding(top = 8.dp)
                                 .heightIn(min = 48.dp)
@@ -288,12 +301,12 @@ fun WorkspacePickerScreen(
             }
         }
 
-        if (state.recentWorkspaces.isNotEmpty()) {
+        if (recents.isNotEmpty()) {
             item(key = "recent-title") {
                 Text((if (zh) "最近使用" else "Recent workspaces"), style = MaterialTheme.typography.titleMedium)
             }
-            items(state.recentWorkspaces, key = { "recent:${it.id}" }) { recent ->
-                RecentWorkspaceRow(recent, actions.onOpenRecent)
+            items(recents, key = { "recent:${it.id}" }) { recent ->
+                RecentWorkspaceRow(recent, state.canNavigate(recent.enabled), actions.onOpenRecent)
             }
         }
 
@@ -313,28 +326,30 @@ fun WorkspacePickerScreen(
         )
 
         if (state.showsDirectoryBrowser()) {
-            item(key = "locations-title") {
-                Text((if (zh) "位置" else "Locations"), style = MaterialTheme.typography.titleMedium)
-            }
-            if (state.locations.isEmpty()) {
-                item(key = "locations-empty") {
-                    Text((if (zh) "当前没有可用的快捷位置。" else "No quick locations are available."), style = MaterialTheme.typography.bodySmall)
+            if (!state.browsingSubdirectory()) {
+                item(key = "locations-title") {
+                    Text((if (zh) "位置" else "Locations"), style = MaterialTheme.typography.titleMedium)
                 }
-            } else {
-                items(state.locations, key = { "location:${it.id}" }) { location ->
-                    OutlinedButton(
-                        onClick = { actions.onOpenLocation(location.id) },
-                        enabled = location.enabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag(WorkspacePickerTestTags.location(location.id)),
-                    ) { Text(if (!zh && location.label == "内部存储") "Internal storage" else location.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (state.locations.isEmpty()) {
+                    item(key = "locations-empty") {
+                        Text((if (zh) "当前没有可用的快捷位置。" else "No quick locations are available."), style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    items(state.locations, key = { "location:${it.id}" }) { location ->
+                        OutlinedButton(
+                            onClick = { actions.onOpenLocation(location.id) },
+                            enabled = state.canNavigate(location.enabled),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag(WorkspacePickerTestTags.location(location.id)),
+                        ) { Text(if (!zh && location.label == "内部存储") "Internal storage" else location.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
                 }
             }
 
             item(key = "breadcrumb") {
-                BreadcrumbRow(state.breadcrumbs, actions.onOpenBreadcrumb)
+                BreadcrumbRow(state.enabledCrumbs(), actions.onOpenBreadcrumb)
             }
             item(key = "directory-actions") {
                 Row(
@@ -344,7 +359,7 @@ fun WorkspacePickerScreen(
                 ) {
                     OutlinedButton(
                         onClick = actions.onGoParent,
-                        enabled = state.canGoParent && !state.loading,
+                        enabled = state.canNavigate(state.canGoParent && !state.loading),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -352,7 +367,7 @@ fun WorkspacePickerScreen(
                     ) { Text((if (zh) "上一级" else "Parent folder")) }
                     Button(
                         onClick = actions.onUseCurrentDirectory,
-                        enabled = state.canUseCurrentDirectory && !state.loading && state.attachPhase != WorkspacePickerAttachPhaseUi.ATTACHING,
+                        enabled = state.canNavigate(state.canUseCurrentDirectory && !state.loading),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -369,6 +384,7 @@ fun WorkspacePickerScreen(
                 item(key = "advanced-path") {
                     OutlinedButton(
                         onClick = actions.onOpenAdvancedPath,
+                        enabled = state.canNavigate(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -398,7 +414,7 @@ fun WorkspacePickerScreen(
                 }
             }
             items(state.entries, key = { "entry:${it.id}" }) { entry ->
-                WorkspaceEntryRow(entry, actions.onOpenEntry)
+                WorkspaceEntryRow(entry, state.canNavigate(), actions.onOpenEntry)
             }
             if (state.canLoadMore) {
                 item(key = "load-more") {
@@ -412,7 +428,7 @@ fun WorkspacePickerScreen(
                         }
                         OutlinedButton(
                             onClick = actions.onLoadMore,
-                            enabled = !state.loadingMore,
+                            enabled = state.canNavigate(!state.loadingMore),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -510,8 +526,10 @@ private fun BreadcrumbRow(
         if (breadcrumbs.isEmpty()) {
             Text((if (zh) "根目录" else "Root directory"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
         } else {
+            // Start at the leaf after navigating. Earlier levels remain horizontally reachable.
+            val scroll = key(breadcrumbs) { rememberScrollState(initial = Int.MAX_VALUE) }
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
+                Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(scroll),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -520,7 +538,8 @@ private fun BreadcrumbRow(
                     OutlinedButton(
                         onClick = { onOpen(crumb.id) },
                         enabled = crumb.enabled,
-                        modifier = Modifier.heightIn(min = 44.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 204.dp)
+                            .testTag("workspacePicker.crumb." + crumb.id),
                     ) { Text(if (!zh && crumb.id == "depth:0" && crumb.label == "根目录") "Root directory" else crumb.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
@@ -532,6 +551,7 @@ private fun BreadcrumbRow(
 @Composable
 private fun RecentWorkspaceRow(
     recent: WorkspacePickerRecentUi,
+    enabled: Boolean,
     onOpen: (String) -> Unit,
 ) {
     val zh = LocalWorkspaceChinese.current
@@ -540,7 +560,7 @@ private fun RecentWorkspaceRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .clickable(enabled = recent.enabled) { onOpen(recent.id) }
+            .clickable(enabled = enabled) { onOpen(recent.id) }
             .testTag(WorkspacePickerTestTags.recent(recent.id))
             .semantics { contentDescription = (if (zh) "最近工作区 ${recent.displayName}" else "Recent workspace ${recent.displayName}") },
     ) {
@@ -558,6 +578,7 @@ private fun RecentWorkspaceRow(
 @Composable
 private fun WorkspaceEntryRow(
     entry: WorkspacePickerEntryUi,
+    enabled: Boolean,
     onOpen: (String) -> Unit,
 ) {
     val zh = LocalWorkspaceChinese.current
@@ -573,7 +594,7 @@ private fun WorkspaceEntryRow(
             .heightIn(min = 56.dp)
             .then(
                 if (entry.directory && entry.readable) {
-                    Modifier.clickable { onOpen(entry.id) }
+                    Modifier.clickable(enabled = enabled) { onOpen(entry.id) }
                 } else {
                     Modifier
                 },

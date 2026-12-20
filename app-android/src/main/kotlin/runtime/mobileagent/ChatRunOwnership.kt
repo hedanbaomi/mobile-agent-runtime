@@ -4,9 +4,15 @@
 package runtime.mobileagent
 
 import android.os.SystemClock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import runtime.mobileagent.agent.RuntimeEvent
 import runtime.mobileagent.domain.EntityId
 import runtime.mobileagent.skills.ToolCall
@@ -64,13 +70,96 @@ internal class ChatRunExecution(
         { events, accept -> events.collect { accept(it) } },
 )
 
-/** A finishing run cannot stop the foreground service used by another run. */
+internal enum class ChatForegroundStatus { IDLE, RUNNING, WAITING }
+
+/** The notification carries only an aggregate state. No approval or chat data leaves the host. */
 internal class ChatForegroundOwners {
-    private val owners = mutableSetOf<String>()
+    private val owners = mutableMapOf<String, Boolean>()
+    private val mutableStatus = MutableStateFlow(ChatForegroundStatus.IDLE)
+    val status = mutableStatus.asStateFlow()
 
     @Synchronized
-    fun register(owner: String) { owners += owner }
+    fun register(owner: String) {
+        owners.putIfAbsent(owner, false)
+        publish()
+    }
 
     @Synchronized
-    fun release(owner: String): Boolean = owners.remove(owner) && owners.isEmpty()
+    fun waiting(owner: String, pending: Boolean) {
+        if (owner !in owners) return
+        owners[owner] = pending
+        publish()
+    }
+
+    @Synchronized
+    fun release(owner: String): Boolean {
+        if (owners.remove(owner) == null) return false
+        publish()
+        return owners.isEmpty()
+    }
+
+    private fun publish() {
+        mutableStatus.value = when {
+            owners.isEmpty() -> ChatForegroundStatus.IDLE
+            owners.containsValue(true) -> ChatForegroundStatus.WAITING
+            else -> ChatForegroundStatus.RUNNING
+        }
+    }
+}
+
+/**
+ * The platform can take a short time to register a service notification. Recheck only while
+ * this aggregate status is still current. An absent entry is never recreated by an update.
+ */
+internal suspend fun ChatForegroundOwners.refreshNotice(
+    expected: ChatForegroundStatus,
+    publish: () -> Boolean,
+) {
+    if (expected == ChatForegroundStatus.IDLE) return
+    for (pause in longArrayOf(0, 100, 250, 500)) {
+        if (pause > 0) delay(pause)
+        if (status.value != expected || publish()) return
+    }
+}
+
+/** Coordinates the single foreground status collector so timeout cancellation can restart cleanly. */
+internal class ChatForegroundObserver(
+    private val scope: CoroutineScope,
+    private val owners: ChatForegroundOwners,
+    private val waitDebounceMs: Long = 350L,
+) {
+    private var observing: Job? = null
+    var showingWait: Boolean = false
+        private set
+
+    fun syncInitialWait(): Boolean {
+        showingWait = showingWait && owners.status.value == ChatForegroundStatus.WAITING
+        return showingWait
+    }
+
+    fun start(update: (Boolean) -> Boolean) {
+        if (observing?.isActive == true) return
+        observing = scope.launch {
+            owners.status.collectLatest { status ->
+                if (status == ChatForegroundStatus.IDLE) return@collectLatest
+                val waiting = status == ChatForegroundStatus.WAITING
+                if (waiting == showingWait) return@collectLatest
+                // Do not flash or perform notification I/O for a prompt already answered in-app.
+                if (waiting && waitDebounceMs > 0) delay(waitDebounceMs)
+                owners.refreshNotice(status) {
+                    update(waiting).also { published -> if (published) showingWait = waiting }
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        observing?.cancel()
+        observing = null
+    }
+
+    /** Stop observation only when the service's own stopSelfResult(startId) actually stops it. */
+    fun onTimeout(serviceStopped: Boolean) {
+        if (serviceStopped) stop()
+    }
 }

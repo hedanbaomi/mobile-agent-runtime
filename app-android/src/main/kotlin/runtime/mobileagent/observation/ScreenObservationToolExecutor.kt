@@ -22,10 +22,7 @@ class ScreenObservationToolExecutor(
 ) : ToolExecutor {
     private val admitted = port.access.value.takeIf { it.ready }
     private val calls = ConcurrentHashMap<String, Bound>()
-    override val specs: List<ToolSpec> = if (admitted == null) emptyList() else listOf(
-        ToolSpec("device_observe", "Read visible text and controls on the phone using the configured tool confirmation policy. This is not a screenshot. Password subtrees are omitted. Results can be incomplete or unstable; do not infer missing content is absent.", OBSERVE_SCHEMA, "device.observe", false),
-        ToolSpec("device_wait_for", "Using the configured tool confirmation policy, wait for a matching phone window/text and return a fresh bounded observation. Events only wake the wait; the condition is checked against a new snapshot. Timeout does not prove an earlier ADB action failed.", WAIT_SCHEMA, "device.observe", false),
-    )
+    override val specs: List<ToolSpec> = if (admitted == null) emptyList() else listOf(observeSpec, waitSpec)
 
     override suspend fun invoke(call: ToolCall): ToolResult {
         if (specs.none { it.name == call.name } || call.callId.length !in 1..256) return ToolResult.Invalid("SCREEN_TOOL_UNAVAILABLE")
@@ -58,8 +55,8 @@ class ScreenObservationToolExecutor(
             else if (observed == null) ToolResult.Value("{\"status\":\"timeout\",\"matched\":false}")
             else {
                 bound.sequence = observed.sequence
-                val json = render(observed)
-                if (json.toByteArray(Charsets.UTF_8).size > ScreenObservationWait.RESULT_LIMIT_BYTES) ToolResult.Invalid("SCREEN_RESULT_LIMIT")
+                val json = render(observed, request.compact)
+                if (json == null) ToolResult.Invalid("SCREEN_RESULT_LIMIT")
                 else ToolResult.Value(json)
             }
         } catch (cancel: CancellationException) { throw cancel }
@@ -94,7 +91,7 @@ class ScreenObservationToolExecutor(
         return allowed
     }
 
-    private data class Request(val packageName: String?, val text: String?, val afterSequence: Long?, val timeoutMs: Long)
+    private data class Request(val packageName: String?, val text: String?, val afterSequence: Long?, val timeoutMs: Long, val compact: Boolean)
     private class Bound(val call: ToolCall, val request: Request) {
         var started = false
         var result: ToolResult? = null
@@ -104,7 +101,8 @@ class ScreenObservationToolExecutor(
     private fun parse(call: ToolCall): Request? = runCatching {
         require(call.argumentsJson.length <= 4096)
         val obj = Json.parseToJsonElement(call.argumentsJson).jsonObject
-        val keys = if (call.name == "device_observe") setOf("package_name") else setOf("package_name", "text", "after_sequence", "timeout_ms")
+        val keys = if (call.name == "device_observe") setOf("package_name", "compact")
+            else setOf("package_name", "text", "after_sequence", "timeout_ms", "compact")
         require(obj.keys.all { it in keys })
         fun string(name: String, max: Int): String? = obj[name]?.let {
             val p = it as? JsonPrimitive ?: error("Invalid")
@@ -122,18 +120,50 @@ class ScreenObservationToolExecutor(
         val text = string("text", 200)
         if (call.name == "device_wait_for") require(packageName != null || text != null || after != null)
         val timeout = (number("timeout_ms") ?: 5000).also { require(it in 1..10_000) }
-        Request(packageName, text, after, timeout)
+        Request(packageName, text, after, timeout, obj.compactRequested())
     }.getOrNull()
 
     companion object {
-        private const val OBSERVE_SCHEMA = """{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200}}}"""
-        private const val WAIT_SCHEMA = """{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200},"text":{"type":"string","minLength":1,"maxLength":200},"after_sequence":{"type":"integer","minimum":0},"timeout_ms":{"type":"integer","minimum":1,"maximum":10000}}}"""
+        private const val COMPACT_HINT = "Prefer compact=true. Nodes inherit node_defaults if present."
+        private const val OBSERVE_SCHEMA = """{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200},"compact":{"type":"boolean"}}}"""
+        private const val WAIT_SCHEMA = """{"type":"object","additionalProperties":false,"properties":{"package_name":{"type":"string","minLength":1,"maxLength":200},"text":{"type":"string","minLength":1,"maxLength":200},"after_sequence":{"type":"integer","minimum":0},"timeout_ms":{"type":"integer","minimum":1,"maximum":10000},"compact":{"type":"boolean"}}}"""
+        internal val observeSpec = ToolSpec("device_observe", "Read visible phone text and controls per confirmation policy. No screenshot or password subtrees. Results may be unstable or incomplete. $COMPACT_HINT", OBSERVE_SCHEMA, "device.observe", false)
+        internal val waitSpec = ToolSpec("device_wait_for", "Wait per confirmation policy. Events wake a fresh screen check. Only a matching snapshot counts. Timeout does not mean the action failed. $COMPACT_HINT", WAIT_SCHEMA, "device.observe", false)
+
         /**
          * The one snapshot rendering. [matched] is set only by a caller that really
          * evaluated a requested condition, so an observed screen is never reported as
          * a completed page transition on its own.
          */
-        internal fun render(snapshot: ScreenSnapshot, matched: Boolean? = null): String = buildJsonObject {
+        internal fun render(snapshot: ScreenSnapshot, compact: Boolean, matched: Boolean? = null): String? {
+            val full = observation(snapshot, matched)
+            val json = full.toString()
+            val size = json.toByteArray(Charsets.UTF_8).size
+            // Compact output must never disclose a snapshot that the full result would withhold.
+            if (size > ScreenObservationWait.RESULT_LIMIT_BYTES) return null
+            if (!compact) return json
+            val sparse = compactObservation(full)
+            // The smaller result is necessarily also within the UTF-8 ceiling.
+            return if (sparse.toByteArray(Charsets.UTF_8).size < size) sparse else json
+        }
+
+        internal fun compactObservation(full: JsonObject): String =
+            buildJsonObject {
+                full.forEach { (key, value) -> if (key != "nodes") put(key, value) }
+                put("node_defaults", NODE_DEFAULTS)
+                putJsonArray("nodes") {
+                    for (node in full.getValue("nodes").jsonArray) {
+                        add(JsonObject(node.jsonObject.filter { (key, value) -> NODE_DEFAULTS[key] != value }))
+                    }
+                }
+            }.toString()
+
+        private val NODE_DEFAULTS = buildJsonObject {
+            put("text", ""); put("description", "")
+            put("clickable", false); put("editable", false); put("scrollable", false); put("enabled", true)
+        }
+
+        internal fun observation(snapshot: ScreenSnapshot, matched: Boolean?): JsonObject = buildJsonObject {
             put("status", "observed"); put("package_name", snapshot.packageName); put("window_id", snapshot.windowId)
             put("sequence", snapshot.sequence); put("captured_at_elapsed_ms", snapshot.capturedAtElapsedMs)
             put("truncated", snapshot.truncated); put("stable", snapshot.stable)
@@ -147,6 +177,12 @@ class ScreenObservationToolExecutor(
                 put("scrollable", node.scrollable); put("enabled", node.enabled)
                 if (node.actions.isNotEmpty()) putJsonArray("actions") { node.actions.forEach { add(JsonPrimitive(it)) } }
             }) } }
-        }.toString()
+        }
     }
+}
+
+internal fun JsonObject.compactRequested(): Boolean {
+    val flag = get("compact")?.jsonPrimitive ?: return false
+    require(!flag.isString)
+    return flag.content.toBooleanStrict()
 }

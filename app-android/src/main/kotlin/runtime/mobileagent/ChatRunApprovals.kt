@@ -68,13 +68,7 @@ internal class ChatRunApprovals(private val application: Application, private va
     }
 
     fun waitingInvocations(runId: String, pending: PendingApprovalAudit?) =
-        container.runs.invocations(runId).filter { invocation ->
-            invocation.isAwaitingApproval() && when {
-                pending == null -> true
-                pending.invocationId != null -> invocation.invocationId == pending.invocationId
-                else -> invocation.callId == pending.callId
-            }
-        }
+        container.runs.awaitingApproval(runId, pending?.invocationId, pending?.callId)
 
     fun ToolInvocation.isAwaitingApproval() = state == "WAITING_APPROVAL" || state == "PENDING"
 
@@ -254,6 +248,7 @@ internal class ChatRunApprovals(private val application: Application, private va
         secret: CharArray?,
         selectedAuthority: String,
         dangerousMode: String,
+        previousScreen: PreviousPhoneScreen? = null,
     ): ChatToolApprovalUi {
         val safeArguments = SecretRedactor.redact(call.argumentsJson, secret?.let { listOf(String(it)) }.orEmpty())
         val root = runCatching { Json.parseToJsonElement(safeArguments).jsonObject }.getOrNull()
@@ -265,7 +260,8 @@ internal class ChatRunApprovals(private val application: Application, private va
         val cwd = stringValue("cwd")
         val shell = shellArguments != null
         val highRisk = shell && command?.let(HighRiskDetector::isHighRisk) == true
-        val description = specs.firstOrNull { it.name == call.name }?.description.orEmpty()
+        val spec = specs.firstOrNull { it.name == call.name }
+        val description = spec?.description.orEmpty()
         val summary = buildString {
             if (description.isNotBlank()) append(description)
             if (safeArguments.isNotBlank()) {
@@ -283,6 +279,8 @@ internal class ChatRunApprovals(private val application: Application, private va
             authority = if (shell) "$selectedAuthority（批准时重新校验；不自动切换）" else null,
             dangerousMode = if (shell) "$dangerousMode（批准时重新校验）" else null,
             highRisk = highRisk,
+            phone = if (shell || command != null || cwd != null) null else
+                phoneApprovalPreview(spec, root, safeArguments, previousScreen, secret),
         )
     }
 

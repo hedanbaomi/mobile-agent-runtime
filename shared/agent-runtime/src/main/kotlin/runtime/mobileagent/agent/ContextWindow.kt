@@ -145,14 +145,15 @@ internal class ContextWindow(prompt: EffectivePrompt, val context: RuntimeContex
         entries += ContextEntry(ContextSource(sourceId, currentId), message)
     }
 
-    fun trigger(request: ModelRequest, adapter: ModelAdapter, inputLimit: Long, segmentRounds: Int): String? {
+    fun trigger(inputUnits: Long, inputLimit: Long, segmentRounds: Int): String? {
         val policy = context?.policy?.takeIf { it.autoCompact } ?: return null
+        if (inputUnits >= percentage(inputLimit, policy.softLimitPercent)) return "input-budget"
+        if (policy.modelAwareCompaction) return null
         val history = entries.filter { it.message.role != "system" && it.source.messageId != currentId }
         return when {
-            adapter.estimateInput(request).units >= percentage(inputLimit, policy.softLimitPercent) -> "input-budget"
-            !policy.modelAwareCompaction && history.size >= policy.maxHistoryMessages -> "history-messages"
-            !policy.modelAwareCompaction && history.map { it.source.turnId }.distinct().size >= policy.maxHistoryTurns -> "history-turns"
-            !policy.modelAwareCompaction && segmentRounds >= policy.maxModelRoundsPerSegment -> "model-rounds"
+            history.size >= policy.maxHistoryMessages -> "history-messages"
+            history.map { it.source.turnId }.distinct().size >= policy.maxHistoryTurns -> "history-turns"
+            segmentRounds >= policy.maxModelRoundsPerSegment -> "model-rounds"
             else -> null
         }
     }
@@ -163,7 +164,13 @@ internal class ContextWindow(prompt: EffectivePrompt, val context: RuntimeContex
         return request.copy(messages = projectWorldBooks(entries.filter { it.source.messageId in pinned }.map { it.message }))
     }
 
-    fun plan(request: ModelRequest, adapter: ModelAdapter, inputLimit: Long, reason: String): CompactionPlan? {
+    fun plan(
+        request: ModelRequest,
+        adapter: ModelAdapter,
+        inputLimit: Long,
+        reason: String,
+        beforeUnits: Long = adapter.estimateInput(request).units,
+    ): CompactionPlan? {
         val policy = context?.policy ?: return null
         val protected = protectedEntries().map { it.source.messageId }.toSet()
         val candidates = compactibleGroups(protected)
@@ -194,7 +201,7 @@ internal class ContextWindow(prompt: EffectivePrompt, val context: RuntimeContex
         val selectedIds = selected.map { it.source.messageId }.toSet() + summary?.sourceMessageIds.orEmpty()
         val covered = order.filter { it in selectedIds }
         require(covered.size == selectedIds.size) { "Restored summary sources no longer match this history" }
-        return CompactionPlan(selected, covered, planned, digest(planned.messages), adapter.estimateInput(request).units, reason)
+        return CompactionPlan(selected, covered, planned, digest(planned.messages), beforeUnits, reason)
     }
 
     fun replacementRequest(request: ModelRequest, plan: CompactionPlan, summaryJson: String): ModelRequest {

@@ -31,9 +31,11 @@ internal fun projectChatMessage(
         ?.let { toolResultUserMessage(it.resultJson) }
     // Reload-visible partial-coverage note, persisted in the assistant
     // message metadata next to the citations.
-    val coverageNotice = message.takeIf { it.role == MessageRole.ASSISTANT }
-        ?.let { coverageNoticeOf(it.metadataJson, copy.partialRetrievalCoverage) }
     val metadata = runCatching { Json.parseToJsonElement(message.metadataJson).jsonObject }.getOrNull()
+    val coverageNotice = metadata?.takeIf { message.role == MessageRole.ASSISTANT }
+        ?.let { coverageNoticeOf(it, copy.partialRetrievalCoverage) }
+    val toolName = (metadata?.get("toolName") as? JsonPrimitive)
+        ?.takeIf { it.isString && message.role == MessageRole.TOOL }?.content?.take(96)
     val visualReceipt = (metadata?.get("visualBatchAnalysis") as? JsonPrimitive)?.booleanOrNull == true
     val toolEvidence = message.role == MessageRole.USER &&
         (metadata?.get("toolEvidence") as? JsonPrimitive)?.booleanOrNull == true
@@ -45,6 +47,7 @@ internal fun projectChatMessage(
         timeLabel = message.createdAt.take(16),
         attachedImages = ChatImagePolicy.attachedCount(message, visualReceipt, toolEvidence),
         trpgToolCard = trpgCard,
+        toolName = toolName,
         citationIds = message.parts.filterIsInstance<CitationPart>().map { it.citationId },
         streaming = message.status == "STREAMING" && streaming,
         reasoning = reasoningParts.joinToString("") { it.text },
@@ -65,10 +68,9 @@ internal fun projectChatMessage(
     )
 }
 
-private fun coverageNoticeOf(metadataJson: String, fallbackNotice: String): String? {
-    val root = runCatching { Json.parseToJsonElement(metadataJson).jsonObject }.getOrNull() ?: return null
-    val coverage = root["retrievalCoverage"]?.jsonObject ?: return null
-    if (coverage["partial"]?.jsonPrimitive?.booleanOrNull != true) return null
-    return coverage["noticeUi"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+private fun coverageNoticeOf(root: JsonObject, fallbackNotice: String): String? {
+    val coverage = root["retrievalCoverage"] as? JsonObject ?: return null
+    if ((coverage["partial"] as? JsonPrimitive)?.booleanOrNull != true) return null
+    return (coverage["noticeUi"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         ?: fallbackNotice
 }

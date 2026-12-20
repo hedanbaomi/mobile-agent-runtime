@@ -51,6 +51,9 @@ internal fun safeExportFailureDetail(failure: Exception): String = when (failure
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MobileAgentApp
     private val buildTimeUtc by lazy { app.packagedBuildTimeUtc() }
+    private val license by lazy {
+        app.assets.open("AGPL-3.0-only.txt").bufferedReader().use { it.readText() }
+    }
     private val screenObservation = runtime.mobileagent.observation.ScreenObservationRegistry.get(application)
     private val screenObservationState = mutableStateOf(screenObservation.access.value)
     init { viewModelScope.launch { screenObservation.access.collect { screenObservationState.value = it } } }
@@ -114,6 +117,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val diagnosticsSizeBytes: Long = 0L,
         val diagnosticsLimitBytes: Long = 0L,
         val licenseText: String = "",
+        val mcpConfigured: Boolean = false,
         val webSearchConfigured: Boolean = false,
         val webSearchEnabled: Boolean = false,
         val webSearchProviderId: String = "brave",
@@ -126,6 +130,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     /** Unread announcement count for the settings entry; loaded with [refreshRuntimeFacts]. */
     val noticeCount = mutableStateOf(0)
+    internal val editDrafts = runtime.mobileagent.feature.settings.SettingsEditDrafts()
 
     private var runtimeFactsJob: Job? = null
     private var runtimeFactsRevision = 0L
@@ -175,9 +180,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             diagnosticsLogLevel = app.diagnostics.logLevel.wireName,
             diagnosticsSizeBytes = diagnostics.sizeBytes,
             diagnosticsLimitBytes = diagnostics.totalLimitBytes,
-            licenseText = runCatching {
-                app.assets.open("AGPL-3.0-only.txt").bufferedReader().use { it.readText() }
-            }.getOrDefault(""),
+            licenseText = runCatching { license }.getOrDefault(""),
+            mcpConfigured = McpConfigStore.read(app.container).value != null,
             webSearchConfigured = searchConfigured,
             webSearchEnabled = searchConfigured && app.container.settings.webSearchEnabled(),
             webSearchProviderId = app.container.settings.webSearchProvider()?.id.orEmpty(),
@@ -202,6 +206,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         screenObservationEnabled = screenObservationState.value.consent,
         screenObservationConnected = screenObservationState.value.connected,
         screenActionsEnabled = screenObservationState.value.actionsAllowed,
+        screenActionsSupported = !BuildConfig.DEBUG && BuildConfig.HIGH_PRIVILEGE_CONTROL_PLANE_ENABLED,
+        screenActionChannelReady = screenObservationState.value.actionsAllowed &&
+            app.container.runtimeIntegration.screenActionAuthority()?.authority == authority.selectedAuthority,
+        mcpConfigured = facts.mcpConfigured,
         versionName = BuildConfig.VERSION_NAME + " ${BuildConfig.BUILD_TYPE}",
         gitRevision = BuildConfig.GIT_REVISION,
         gitDirty = BuildConfig.GIT_DIRTY,
@@ -577,6 +585,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        editDrafts.clear()
         clearWiredPairing(notifyPort = true, status = "CANCELLED")
         super.onCleared()
     }
@@ -606,6 +615,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             oldRef?.takeIf { it != newRef }?.let { old ->
                 runCatching { app.container.secrets.inventory().retireIfUnreferenced(old) }
             }
+            editDrafts.clearSearchKey()
             webSearchStatus.value = "${provider.displayName} 已保存并启用。"
             error.value = null
         } catch (_: Exception) {
@@ -753,12 +763,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun saveRootPrompt(text: String) {
         app.container.settings.setGlobalRootPrompt(text, unlocked = true)
+        editDrafts.clear()
         preferences.value = app.container.settings.get()
         refreshRuntimeFacts()
     }
 
     fun restoreRootPrompt() {
         app.container.settings.restoreDefaultGlobalRootPrompt()
+        editDrafts.clear()
         preferences.value = app.container.settings.get()
         refreshRuntimeFacts()
     }

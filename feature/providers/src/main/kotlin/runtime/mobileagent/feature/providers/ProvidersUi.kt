@@ -14,6 +14,8 @@ import runtime.mobileagent.domain.validateBudgetSelection
 import runtime.mobileagent.domain.OutputLimitMode
 import runtime.mobileagent.domain.advancedOutputLimitOverride
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +60,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import runtime.mobileagent.domain.ApiFormat
+import runtime.mobileagent.domain.ModelRole
+import runtime.mobileagent.domain.isGoogleNative
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -520,7 +526,7 @@ private fun ProviderListPane(
         } else if (state.providers.isEmpty()) {
             EmptyProviderState(zh)
         } else {
-            LazyColumn(modifier = Modifier.height(340.dp).padding(top = 12.dp)) {
+            LazyColumn(modifier = Modifier.heightIn(max = 340.dp).padding(top = 12.dp)) {
                 items(state.providers, key = { it.id }) { provider ->
                     ProviderCard(provider, provider.id == state.selectedProviderId, zh) { actions.onSelectProvider(provider.id) }
                 }
@@ -611,6 +617,7 @@ private fun ProviderDetail(
     zh: Boolean,
 ) {
     val provider = state.providers.firstOrNull { it.id == state.selectedProviderId }
+    if (state.providers.isEmpty()) return
     if (provider == null) {
         Text(stringResource(R.string.ui_select_a_provider_to_inspect_models_7a56067a), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(24.dp))
         return
@@ -635,12 +642,20 @@ private fun ProviderDetail(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (state.models.isEmpty()) {
+            Button(
+                onClick = { actions.onOpenEditor(provider.id) },
+                modifier = Modifier.testTag("provider.addModel"),
+            ) { Text(stringResource(R.string.provider_add_model)) }
+        }
         Button(
             onClick = onRequestConnection,
+            enabled = state.models.isNotEmpty(),
             modifier = Modifier.testTag("provider.testConnection"),
         ) { Text(stringResource(R.string.ui_test_connection_00a680a7)) }
         OutlinedButton(
             onClick = onRequestProbe,
+            enabled = state.models.isNotEmpty(),
             modifier = Modifier.testTag("provider.capabilityProbe"),
         ) { Text(stringResource(R.string.ui_capability_probe_cd9280e9)) }
         Box {
@@ -759,7 +774,7 @@ private fun ProviderEditorDialog(state: ProvidersUiState, actions: ProvidersActi
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
-        confirmButton = { Button(onClick = actions.onSave, enabled = budgetError == null) { Text(stringResource(R.string.ui_save_ec8e6d58)) } },
+        confirmButton = { Button(onClick = actions.onSave, enabled = budgetError == null, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) } },
         dismissButton = { TextButton(onClick = actions.onCloseEditor) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
     )
 }
@@ -789,7 +804,7 @@ private fun ProviderEditorPage(
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButton(onClick = actions.onCloseEditor) { Text(stringResource(R.string.ui_cancel_998b9c48)) }
-                Button(onClick = actions.onSave, enabled = budgetError == null) { Text(stringResource(R.string.ui_save_ec8e6d58)) }
+                Button(onClick = actions.onSave, enabled = budgetError == null, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) }
             }
         }
     }
@@ -827,129 +842,210 @@ private fun ProviderEditorFields(
         keyboardType = KeyboardType.Uri,
     )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.editorError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                budgetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                OutlinedTextField(draft.name, { actions.onDraftChange(draft.copy(name = it)) }, label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) }, keyboardOptions = noCorrectionText, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(draft.baseUrl, { actions.onDraftChange(draft.copy(baseUrl = it)) },
-                    label = { Text(stringResource(R.string.ui_base_url_434ba70e)) },
-                    supportingText = {
-                        Text(stringResource(if (draft.baseUrl.trim().startsWith("http:", ignoreCase = true))
-                            R.string.ui_provider_http_warning else R.string.ui_provider_endpoint_help))
-                    },
-                    keyboardOptions = uriOptions, modifier = Modifier.fillMaxWidth())
-                var apiFormatMenuOpen by remember(draft.id) { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(
-                        onClick = { apiFormatMenuOpen = true },
-                        modifier = Modifier.fillMaxWidth().testTag("provider.apiFormat"),
-                    ) {
-                        Text(
-                            stringResource(R.string.ui_api_format_s_b2e6629e, (providerApiFormatLabel(draft.apiFormat, zh))),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = apiFormatMenuOpen,
-                        onDismissRequest = { apiFormatMenuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(providerApiFormatLabel("OPENAI_COMPATIBLE", zh)) },
-                            onClick = {
-                                apiFormatMenuOpen = false
-                                actions.onDraftChange(providerDraftForFormat(draft, "OPENAI_COMPATIBLE"))
-                            },
-                            modifier = Modifier.testTag("provider.apiFormat.compatible"),
-                        )
-                        DropdownMenuItem(
-                            text = { Text(providerApiFormatLabel("OPENAI_RESPONSES", zh)) },
-                            onClick = {
-                                apiFormatMenuOpen = false
-                                actions.onDraftChange(providerDraftForFormat(draft, "OPENAI_RESPONSES"))
-                            },
-                            modifier = Modifier.testTag("provider.apiFormat.responses"),
-                        )
-                        listOf("GOOGLE_AI_STUDIO", "GOOGLE_VERTEX_EXPRESS").forEach { format ->
-                            DropdownMenuItem(
-                                text = { Text(providerApiFormatLabel(format, zh)) },
-                                onClick = {
-                                    apiFormatMenuOpen = false
-                                    actions.onDraftChange(providerDraftForFormat(draft, format))
-                                },
-                                modifier = Modifier.testTag("provider.apiFormat.$format"),
-                            )
-                        }
-                    }
-                }
+        state.editorError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        budgetError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        OutlinedTextField(draft.name, { actions.onDraftChange(draft.copy(name = it)) }, label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) }, keyboardOptions = noCorrectionText, modifier = Modifier.fillMaxWidth().testTag("provider.name"))
+        var apiFormatMenuOpen by remember(draft.id) { mutableStateOf(false) }
+        Box {
+            OutlinedButton(
+                onClick = { apiFormatMenuOpen = true },
+                modifier = Modifier.fillMaxWidth().testTag("provider.apiFormat"),
+            ) {
                 Text(
-                    providerApiFormatExplanation(draft.apiFormat, zh),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.testTag("provider.apiFormat.explanation"),
+                    stringResource(R.string.ui_api_format_s_b2e6629e, (providerApiFormatLabel(draft.apiFormat, zh))),
                 )
-                if (showModelFields) {
-                    OutlinedTextField(draft.modelId, { actions.onDraftChange(draft.copy(modelId = it)) }, label = { Text(stringResource(R.string.ui_model_id_263d1656)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.ui_role_chat_embedding_reranker_chat_may_cb832d98), style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(draft.role, { actions.onDraftChange(draft.copy(role = it)) }, label = { Text(stringResource(R.string.ui_operation_role_3b8ad69f)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(draft.parametersJson, { actions.onDraftChange(draft.copy(parametersJson = it)) }, label = { Text(stringResource(R.string.ui_parameters_json_055688f2)) }, keyboardOptions = noCorrectionText, minLines = 2, modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.ui_context_window_4753e4c3), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.contextLimit.title"))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO,
-                            onClick = { actions.onDraftChange(draft.copy(contextLimitMode = ContextLimitMode.AUTO.name)) },
-                            label = { Text(stringResource(R.string.ui_automatic_70aefbbf)) },
-                            modifier = Modifier.testTag("provider.contextLimitMode.auto"),
-                        )
-                        FilterChip(
-                            selected = parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.MANUAL,
-                            onClick = { actions.onDraftChange(draft.copy(contextLimitMode = ContextLimitMode.MANUAL.name)) },
-                            label = { Text(stringResource(R.string.ui_manual_override_ba44e3e9)) },
-                            modifier = Modifier.testTag("provider.contextLimitMode.manual"),
-                        )
-                    }
-                    Text(effectiveContextWindowSource(draft, zh, state.models.firstOrNull { it.id == draft.modelProfileId }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("provider.contextLimit.effectiveSource"))
-                    if (parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO) {
-                        OutlinedTextField(draft.contextWindowValue, { actions.onDraftChange(draft.copy(contextWindowValue = it)) }, label = { Text(stringResource(R.string.ui_declared_window_optional_overrides_catalog_3d6373f6)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.contextWindowValue"))
-                    } else {
-                        OutlinedTextField(draft.contextLimit, { actions.onDraftChange(draft.copy(contextLimit = it)) }, label = { Text(stringResource(R.string.ui_context_window_manual_02e8213a)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && parsePositiveProviderBudget(draft.contextLimit) == null)
-                    }
-                    Text(stringResource(R.string.ui_maximum_output_388d082c), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.outputLimit.title"))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.AUTO,
-                            onClick = { actions.onDraftChange(draft.copy(outputLimitMode = OutputLimitMode.AUTO.name)) },
-                            label = { Text(stringResource(R.string.ui_follow_provider_3a7dba1c)) },
-                            modifier = Modifier.testTag("provider.outputLimitMode.auto"),
-                        )
-                        FilterChip(
-                            selected = parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL,
-                            onClick = { actions.onDraftChange(draft.copy(outputLimitMode = OutputLimitMode.MANUAL.name)) },
-                            label = { Text(stringResource(R.string.ui_manual_c4e00403)) },
-                            modifier = Modifier.testTag("provider.outputLimitMode.manual"),
-                        )
-                    }
-                    Text(
-                        effectiveOutputLimitSource(draft, zh),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.testTag("provider.outputLimit.effectiveSource"),
+            }
+            DropdownMenu(
+                expanded = apiFormatMenuOpen,
+                onDismissRequest = { apiFormatMenuOpen = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(providerApiFormatLabel("OPENAI_COMPATIBLE", zh)) },
+                    onClick = {
+                        apiFormatMenuOpen = false
+                        actions.onDraftChange(providerDraftForFormat(draft, "OPENAI_COMPATIBLE"))
+                    },
+                    modifier = Modifier.testTag("provider.apiFormat.compatible"),
+                )
+                DropdownMenuItem(
+                    text = { Text(providerApiFormatLabel("OPENAI_RESPONSES", zh)) },
+                    onClick = {
+                        apiFormatMenuOpen = false
+                        actions.onDraftChange(providerDraftForFormat(draft, "OPENAI_RESPONSES"))
+                    },
+                    modifier = Modifier.testTag("provider.apiFormat.responses"),
+                )
+                listOf("GOOGLE_AI_STUDIO", "GOOGLE_VERTEX_EXPRESS").forEach { format ->
+                    DropdownMenuItem(
+                        text = { Text(providerApiFormatLabel(format, zh)) },
+                        onClick = {
+                            apiFormatMenuOpen = false
+                            actions.onDraftChange(providerDraftForFormat(draft, format))
+                        },
+                        modifier = Modifier.testTag("provider.apiFormat.$format"),
                     )
-                    if (parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL) {
-                        OutlinedTextField(draft.outputLimit, { actions.onDraftChange(draft.copy(outputLimit = it)) }, label = { Text(stringResource(R.string.ui_output_budget_963a4487)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && (parsePositiveProviderBudget(draft.outputLimit) == null || (parsePositiveProviderBudget(draft.contextLimit)?.let { context -> parsePositiveProviderBudget(draft.outputLimit)?.let { output -> output > context } } == true)))
-                    }
-                    Text(stringResource(R.string.ui_follow_the_provider_limit_local_run_2aa62ff2), style = MaterialTheme.typography.labelSmall)
-                    CheckRow(if (zh) "输入包含图片" else "Input includes images", draft.vision) { actions.onDraftChange(draft.copy(vision = it)) }
-                    CheckRow(if (zh) "可调用工具" else "Can call tools", draft.tools) { actions.onDraftChange(draft.copy(tools = it)) }
                 }
-                OutlinedTextField(draft.apiKey, { actions.onDraftChange(draft.copy(apiKey = it)) }, label = {
-                    Text(if (draft.id == null) { if (zh) "API 密钥" else "API key" }
-                    else { if (zh) "替换 API 密钥（可选）" else "Replace API key (optional)" })
-                }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.credential"))
-                Text(stringResource(R.string.ui_verify_capabilities_after_confirmation_provid_f616849a), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Text(
+            providerApiFormatExplanation(draft.apiFormat, zh),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("provider.apiFormat.explanation"),
+        )
+        OutlinedTextField(draft.baseUrl, { actions.onDraftChange(draft.copy(baseUrl = it)) },
+            label = { Text(stringResource(R.string.ui_base_url_434ba70e)) },
+            supportingText = {
+                Text(stringResource(if (draft.baseUrl.trim().startsWith("http:", ignoreCase = true))
+                    R.string.ui_provider_http_warning else R.string.ui_provider_endpoint_help))
+            },
+            keyboardOptions = uriOptions, modifier = Modifier.fillMaxWidth().testTag("provider.baseUrl"))
+        OutlinedTextField(draft.apiKey, { actions.onDraftChange(draft.copy(apiKey = it)) }, label = {
+            Text(if (draft.id == null) { if (zh) "API 密钥" else "API key" }
+            else { if (zh) "替换 API 密钥（可选）" else "Replace API key (optional)" })
+        }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.credential"))
+        Text(stringResource(R.string.ui_verify_capabilities_after_confirmation_provid_f616849a), style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = draft.modelId,
+            onValueChange = { actions.onDraftChange(draft.copy(modelId = it)) },
+            label = { Text(stringResource(R.string.ui_model_id_263d1656)) },
+            singleLine = true,
+            keyboardOptions = noCorrectionAscii,
+            modifier = Modifier.fillMaxWidth().testTag("provider.modelId"),
+        )
+        if (draft.modelProfileId == null && draft.modelId.isBlank()) {
+            Text(stringResource(R.string.provider_model_hint), style = MaterialTheme.typography.bodySmall)
+        }
+        if (showModelFields) {
+            ProviderRolePicker(draft, actions)
+            CheckRow(if (zh) "输入包含图片" else "Input includes images", draft.vision) { actions.onDraftChange(draft.copy(vision = it)) }
+            CheckRow(if (zh) "可调用工具" else "Can call tools", draft.tools) { actions.onDraftChange(draft.copy(tools = it)) }
+            var expanded by rememberSaveable(draft.id, draft.modelProfileId) {
+                mutableStateOf(draft.modelProfileId != null || draft.parametersJson != "{}" ||
+                    draft.contextWindowValue.isNotBlank() || draft.contextLimitMode != ContextLimitMode.AUTO.name ||
+                    draft.outputLimitMode != OutputLimitMode.AUTO.name)
+            }
+            val showAdvanced = expanded || budgetError != null
+            TextButton(
+                onClick = { expanded = !expanded },
+                enabled = budgetError == null,
+                modifier = Modifier.fillMaxWidth().testTag("provider.advanced"),
+            ) {
+                Text(stringResource(if (showAdvanced) R.string.provider_hide_advanced else R.string.provider_show_advanced))
+            }
+            if (showAdvanced) {
+                ProviderModelLimits(state, actions, zh, budgetError, noCorrectionText, noCorrectionAscii)
+            }
+        }
     }
 }
 
 @Composable
+private fun ProviderRolePicker(draft: ProviderDraft, actions: ProvidersActions) {
+    var open by remember { mutableStateOf(false) }
+    val google = ApiFormat.entries.firstOrNull { it.name == draft.apiFormat }?.isGoogleNative() == true
+    val roles = if (google) listOf(ModelRole.CHAT, ModelRole.VISION) else ModelRole.entries
+    val selected = roles.firstOrNull { it.name.equals(draft.role.trim(), ignoreCase = true) }
+    Box {
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth().testTag("provider.role"),
+        ) {
+            Text(stringResource(R.string.ui_role_s_4222ab95, selected?.let { roleLabel(it) } ?: draft.role))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            roles.forEach { role ->
+                DropdownMenuItem(
+                    text = { Text(roleLabel(role)) },
+                    onClick = {
+                        open = false
+                        actions.onDraftChange(draft.copy(role = role.name))
+                    },
+                    modifier = Modifier.testTag("provider.role.${role.name}"),
+                )
+            }
+        }
+    }
+    if (selected == null) Text(stringResource(R.string.provider_choose_role), color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun roleLabel(role: ModelRole) = stringResource(
+    when (role) {
+        ModelRole.CHAT -> R.string.provider_role_chat
+        ModelRole.VISION -> R.string.provider_role_vision
+        ModelRole.EMBEDDING -> R.string.provider_role_embedding
+        ModelRole.RERANKER -> R.string.provider_role_reranker
+    },
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderModelLimits(
+    state: ProvidersUiState,
+    actions: ProvidersActions,
+    zh: Boolean,
+    budgetError: String?,
+    noCorrectionText: KeyboardOptions,
+    noCorrectionAscii: KeyboardOptions,
+) {
+    val draft = state.draft
+    OutlinedTextField(draft.parametersJson, { actions.onDraftChange(draft.copy(parametersJson = it)) }, label = { Text(stringResource(R.string.ui_parameters_json_055688f2)) }, keyboardOptions = noCorrectionText, minLines = 2, modifier = Modifier.fillMaxWidth())
+    Text(stringResource(R.string.ui_context_window_4753e4c3), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.contextLimit.title"))
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO,
+            onClick = { actions.onDraftChange(draft.copy(contextLimitMode = ContextLimitMode.AUTO.name)) },
+            label = { Text(stringResource(R.string.ui_automatic_70aefbbf)) },
+            modifier = Modifier.testTag("provider.contextLimitMode.auto"),
+        )
+        FilterChip(
+            selected = parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.MANUAL,
+            onClick = { actions.onDraftChange(draft.copy(contextLimitMode = ContextLimitMode.MANUAL.name)) },
+            label = { Text(stringResource(R.string.ui_manual_override_ba44e3e9)) },
+            modifier = Modifier.testTag("provider.contextLimitMode.manual"),
+        )
+    }
+    Text(effectiveContextWindowSource(draft, zh, state.models.firstOrNull { it.id == draft.modelProfileId }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("provider.contextLimit.effectiveSource"))
+    if (parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO) {
+        OutlinedTextField(draft.contextWindowValue, { actions.onDraftChange(draft.copy(contextWindowValue = it)) }, label = { Text(stringResource(R.string.ui_declared_window_optional_overrides_catalog_3d6373f6)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.contextWindowValue"))
+    } else {
+        OutlinedTextField(draft.contextLimit, { actions.onDraftChange(draft.copy(contextLimit = it)) }, label = { Text(stringResource(R.string.ui_context_window_manual_02e8213a)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && parsePositiveProviderBudget(draft.contextLimit) == null)
+    }
+    Text(stringResource(R.string.ui_maximum_output_388d082c), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.outputLimit.title"))
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.AUTO,
+            onClick = { actions.onDraftChange(draft.copy(outputLimitMode = OutputLimitMode.AUTO.name)) },
+            label = { Text(stringResource(R.string.ui_follow_provider_3a7dba1c)) },
+            modifier = Modifier.testTag("provider.outputLimitMode.auto"),
+        )
+        FilterChip(
+            selected = parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL,
+            onClick = { actions.onDraftChange(draft.copy(outputLimitMode = OutputLimitMode.MANUAL.name)) },
+            label = { Text(stringResource(R.string.ui_manual_c4e00403)) },
+            modifier = Modifier.testTag("provider.outputLimitMode.manual"),
+        )
+    }
+    Text(
+        effectiveOutputLimitSource(draft, zh),
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.testTag("provider.outputLimit.effectiveSource"),
+    )
+    if (parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL) {
+        OutlinedTextField(draft.outputLimit, { actions.onDraftChange(draft.copy(outputLimit = it)) }, label = { Text(stringResource(R.string.ui_output_budget_963a4487)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && (parsePositiveProviderBudget(draft.outputLimit) == null || (parsePositiveProviderBudget(draft.contextLimit)?.let { context -> parsePositiveProviderBudget(draft.outputLimit)?.let { output -> output > context } } == true)))
+    }
+    Text(stringResource(R.string.ui_follow_the_provider_limit_local_run_2aa62ff2), style = MaterialTheme.typography.labelSmall)
+}
+
+@Composable
 private fun CheckRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = checked, onCheckedChange = onChecked)
-        Text(label)
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChecked),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, modifier = Modifier.padding(start = 12.dp))
     }
 }
 

@@ -4,6 +4,11 @@
 package runtime.mobileagent
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ActivityScenario
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.asCoroutineDispatcher
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -17,6 +22,61 @@ import runtime.mobileagent.domain.ModelRole
 import runtime.mobileagent.domain.ProviderProfile
 
 class AgentsConversationRoutingDeviceTest {
+    @Test fun slowGuidedSaveAcrossRecreationCreatesOnlyOneAgentAndReturnsOnce() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        app.ensureHostInitialized()
+        val container = app.container
+        val suffix = UUID.randomUUID().toString()
+        val providerId = "setup-provider-$suffix"
+        val modelId = "setup-model-$suffix"
+        container.profiles.createProvider(ProviderProfile(providerId, "Setup fixture", ApiFormat.OPENAI_COMPATIBLE,
+            "https://example.invalid/v1", secretRef = "absent-$suffix", revision = 1))
+        container.profiles.createModel(ModelProfile(modelId, providerId, ModelRole.CHAT, "local",
+            setOf("stream"), contextLimit = 4096, outputLimit = 512, revision = 1))
+        val before = container.agents.listOverviews().map { it.id }.toSet()
+        val release = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        worker.execute { check(release.await(30, TimeUnit.SECONDS)) }
+        worker.asCoroutineDispatcher().use { delayed ->
+            ActivityScenario.launch(ComposeTestHostActivity::class.java).use { scenario ->
+                lateinit var vm: AgentsViewModel
+                try {
+                    scenario.onActivity { host ->
+                        vm = AgentsViewModel(app, SavedStateHandle(), delayed)
+                        host.viewModelStore.put("guided", vm)
+                        vm.openEditor(null)
+                        vm.edit(checkNotNull(vm.state.value.editor).copy(name = "Guided setup", chatModelId = modelId,
+                            prompt = "Local fixture"))
+                        vm.save(returnToChat = true)
+                        check(vm.saving.value)
+                    }
+                    scenario.recreate()
+                    scenario.onActivity { host ->
+                        check(host.viewModelStore["guided"] === vm)
+                        vm.reload()
+                        check(vm.saving.value)
+                        vm.save(returnToChat = true)
+                    }
+                } finally { release.countDown() }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+                var saved: String? = null
+                while (saved == null && System.nanoTime() < deadline) {
+                    scenario.onActivity { saved = vm.configuredAgentId }
+                    if (saved == null) Thread.sleep(10)
+                }
+                val id = checkNotNull(saved)
+                scenario.onActivity {
+                    check(!vm.saving.value && vm.state.value.editor == null)
+                    assertEquals(id, vm.state.value.selectedAgentId)
+                    check(!vm.consumeSetupResult("stale"))
+                    check(vm.consumeSetupResult(id))
+                    check(!vm.consumeSetupResult(id))
+                }
+                assertEquals(listOf(id), container.agents.listOverviews().map { it.id }.filterNot(before::contains))
+            }
+        }
+    }
+
     @Test
     fun startConversationFromAgentDetailSelectsTheNewSessionInChat() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

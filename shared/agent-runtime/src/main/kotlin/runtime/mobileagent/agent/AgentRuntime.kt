@@ -39,6 +39,7 @@ import runtime.mobileagent.provider.ModelDiagnosticEvent
 import runtime.mobileagent.provider.ModelDiagnosticSink
 import runtime.mobileagent.provider.ModelEvent
 import runtime.mobileagent.provider.ModelRequest
+import runtime.mobileagent.provider.InputBudgetEstimate
 import runtime.mobileagent.provider.RequestInputBudget
 import runtime.mobileagent.provider.ProviderContinuationItem
 import runtime.mobileagent.provider.SecretRedactor
@@ -326,6 +327,7 @@ class AgentRuntime(
                 }
                 val inputLimit = request.maxInputBudgetUnits
                 val context = request.context?.takeIf { it.policy.autoCompact && inputLimit != null && !compactionUnavailable }
+                var estimate: InputBudgetEstimate
                 if (context != null) {
                     val minimumRequest = window.minimumRequest(modelRequest)
                     val minimum = adapter.estimateInput(minimumRequest)
@@ -337,9 +339,10 @@ class AgentRuntime(
                         finish()
                         return@flow
                     }
-                    var reason = window.trigger(modelRequest, adapter, inputLimit, segmentRounds)
+                    estimate = adapter.estimateInput(modelRequest)
+                    var reason = window.trigger(estimate.units, inputLimit, segmentRounds)
                     while (reason != null) {
-                        val plan = window.plan(modelRequest, adapter, inputLimit, reason)
+                        val plan = window.plan(modelRequest, adapter, inputLimit, reason, estimate.units)
                         if (plan == null) {
                             if (reason == "model-rounds") {
                                 run.state = RunState.BUDGET_EXHAUSTED
@@ -442,6 +445,7 @@ class AgentRuntime(
                             val original = adapter.estimateInput(modelRequest)
                             if (inputLimit?.let { original.units <= it } == true && original.imageCount <= request.maxImagesPerRequest &&
                                 RequestInputBudget.imageBytesWithinLimit(modelRequest)) {
+                                estimate = original
                                 compactionUnavailable = true
                                 return true
                             }
@@ -483,10 +487,13 @@ class AgentRuntime(
                         window.commit(plan, checkpoint)
                         segmentRounds = 0
                         modelRequest = replacement
-                        reason = window.trigger(modelRequest, adapter, inputLimit, segmentRounds)
+                        // Refresh after the checkpoint, then share with the next trigger and hard limits.
+                        estimate = adapter.estimateInput(modelRequest)
+                        reason = window.trigger(estimate.units, inputLimit, segmentRounds)
                     }
+                } else {
+                    estimate = adapter.estimateInput(modelRequest)
                 }
-                val estimate = adapter.estimateInput(modelRequest)
                 if (!RequestInputBudget.imageBytesWithinLimit(modelRequest)) {
                     run.state = RunState.BUDGET_EXHAUSTED
                     run.stopReason = "IMAGE_BYTES_BUDGET_EXCEEDED: originals exceed 16 MiB in total"

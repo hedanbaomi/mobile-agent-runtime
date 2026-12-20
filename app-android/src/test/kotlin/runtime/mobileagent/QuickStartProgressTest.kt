@@ -46,6 +46,29 @@ class QuickStartProgressTest {
         assertEquals(QuickStartStep.MESSAGE, quickStartStep(true, true, false))
         assertEquals(QuickStartStep.COMPLETE, quickStartStep(true, true, true))
         assertEquals(QuickStartStep.MODEL, quickStartStep(false, true, false))
+        assertEquals(QuickStartStep.MODEL, quickStartStep(false, false, true))
+        assertEquals(QuickStartStep.AGENT, quickStartStep(true, false, true))
+    }
+
+    @Test fun landingReadsOnlyPresenceAndStopsAtTheFirstMissingRequirement() = runBlocking {
+        withQuickStartDatabase { fixture ->
+            val queries = mutableListOf<String>()
+            val db = object : SqlConnection by fixture.db {
+                override fun query(sql: String, args: List<Any?>): List<SqlRow> {
+                    queries += sql
+                    return fixture.db.query(sql, args)
+                }
+            }
+            val profiles = ProfileRepository(db)
+            val agents = AgentRepository(db) { "2026-12-20T00:00:00Z" }
+            assertEquals(QuickStartStep.MODEL, readQuickStartStep(profiles, agents, db))
+            assertEquals(1, queries.size)
+            fixture.configureChatModelAndAgent(includeAgent = false)
+            queries.clear()
+            assertEquals(QuickStartStep.AGENT, readQuickStartStep(profiles, agents, db))
+            assertEquals(2, queries.size)
+            assertTrue(queries.all { it.startsWith("SELECT id FROM") && it.endsWith("LIMIT 1") })
+        }
     }
 
     @Test fun sameRouteFirstChatSuccessRefreshesQuickStartToCompleteWithoutStaleFlash() = runBlocking {
@@ -331,6 +354,18 @@ class QuickStartProgressTest {
         }
     }
 
+    @Test
+    fun setupRequiresAModelThatCanBeSavedAsThePrimaryChatBinding() = runBlocking {
+        withQuickStartDatabase { fixture ->
+            fixture.configureChatModelAndAgent(ModelRole.VISION, includeAgent = false)
+            assertEquals(QuickStartStep.MODEL, readQuickStartStep(fixture.profiles, fixture.agents, fixture.db))
+        }
+        withQuickStartDatabase { fixture ->
+            fixture.configureChatModelAndAgent(ModelRole.CHAT, includeAgent = false)
+            assertEquals(QuickStartStep.AGENT, readQuickStartStep(fixture.profiles, fixture.agents, fixture.db))
+        }
+    }
+
     private class QuickStartDbFixture(
         val db: SqlConnection,
         val profiles: ProfileRepository,
@@ -339,7 +374,7 @@ class QuickStartProgressTest {
         val runs: RunRepository,
         private val nowIso: String,
     ) {
-        fun configureChatModelAndAgent() {
+        fun configureChatModelAndAgent(role: ModelRole = ModelRole.CHAT, includeAgent: Boolean = true) {
             val provider = ProviderProfile(
                 id = "provider-1",
                 name = "Fixture Provider",
@@ -351,7 +386,7 @@ class QuickStartProgressTest {
             val model = ModelProfile(
                 id = "model-chat-1",
                 providerId = provider.id,
-                role = ModelRole.CHAT,
+                role = role,
                 modelId = "gpt-fixture",
                 capabilities = setOf("streaming"),
                 contextLimit = 16_384,
@@ -359,6 +394,7 @@ class QuickStartProgressTest {
                 revision = 1,
             )
             profiles.upsertProviderAndModel(provider, model)
+            if (!includeAgent) return
             agents.saveWithPrompt(
                 AgentProfile(
                     id = "agent-1",

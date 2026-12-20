@@ -22,6 +22,7 @@ internal data class ChatReadResult(
 internal class ChatHistoryCopy(
     val unconfirmedUserMessageSummary: String,
     val configurationSnapshotLabel: (String) -> String,
+    val labels: SessionLabels,
 )
 
 /** Called on the storage dispatcher. It neither selects a page nor changes mutable UI state. */
@@ -48,9 +49,12 @@ internal suspend fun readChatHistory(
     val conversations = (active.conversations + archived.conversations + listOfNotNull(selectedConversation)).distinctBy { it.id }
     val agents = container.agents.listOverviews()
     val snapshotAgents = container.agents.snapshotAgentIds(conversations.map { it.snapshotId })
-    val agentId = selectedConversation?.let { snapshotAgents[it.snapshotId] }
-        ?: previous.selectedAgentId ?: savedAgentId ?: container.uiPreferences.getString("selected-agent", null) ?: agents.firstOrNull()?.id
     val names = agents.associateBy { it.id }
+    // A selected thread keeps its frozen owner. A stale preference cannot select a deleted agent for a new draft.
+    val agentId = selectedConversation?.let { snapshotAgents[it.snapshotId] }
+        ?: sequenceOf(previous.selectedAgentId, savedAgentId, container.uiPreferences.getString("selected-agent", null))
+            .filterNotNull().firstOrNull(names::containsKey)
+        ?: agents.firstOrNull()?.id
     val page = selected?.let { repository.messagePage(it) }
     val source = linkedMapOf<String, Pair<Citation, String>>()
     if (previous.selectedSessionId == selected) source.putAll(seedCitations)
@@ -64,16 +68,16 @@ internal suspend fun readChatHistory(
     val messages = if (previous.selectedSessionId == selected) previous.messages.filterNot { it.id in freshIds } + fresh else fresh
     val moreMessages = if (previous.selectedSessionId == selected && previous.messages.size > fresh.size)
         previous.hasMoreMessages else page?.nextBeforeMessageId != null
-    val labels = chatSessionWorkspaceLabels(conversations.map { it.id },
-        bindingWorkspaceId = { container.threadWorkspacePort.conversationWorkspaceBinding(it)?.workspaceId },
-        title = { container.workspacePresentationPort.workspaceUiPresentation(it)?.title })
+    val labels = container.workspaceLabelsForPage(conversations.map { it.id }, copy.labels)
     fun session(conversation: runtime.mobileagent.domain.Conversation): ChatSessionUi {
         val owner = snapshotAgents[conversation.snapshotId]
-        return ChatSessionUi(conversation.id, conversation.title, timeLabel = conversation.updatedAt.take(16),
+        return ChatSessionUi(conversation.id, conversation.title, timeLabel = sessionTimeLabel(conversation.updatedAt),
             agentName = owner?.let { names[it]?.name } ?: copy.configurationSnapshotLabel(conversation.snapshotId.take(8)),
-            agentId = owner, workspaceLabel = labels.getValue(conversation.id))
+            agentId = owner, workspaceLabel = labels.text.getValue(conversation.id),
+            workspaceUnbound = conversation.id in labels.unbound)
     }
     val draftOwner = chatDraftOwner(selected, agentId)
+    val liveAgentId = agentId?.takeIf(names::containsKey)
     return ChatReadResult(previous.copy(
         sessions = conversations.filterNot { it.archived }.map(::session),
         archivedSessions = conversations.filter { it.archived }.map(::session),
@@ -85,7 +89,7 @@ internal suspend fun readChatHistory(
         messages = messages,
         citations = citationUi(source),
         compactions = selected?.let { container.contextCompactions.list(it).map(compactionUi) }.orEmpty(),
-        workspaceAccess = workspaceUi(selected, agentId, agentId?.let { names[it]?.name }),
+        workspaceAccess = workspaceUi(selected, liveAgentId, liveAgentId?.let { names[it]?.name }),
         loading = false,
         error = null,
         hasMoreSessions = active.nextCursor != null,

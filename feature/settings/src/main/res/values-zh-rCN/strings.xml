@@ -84,8 +84,8 @@
     <string name="ui_the_one_time_token_is_shown_208c3072" formatted="false">令牌只在当前设置页面临时显示；请确认你已准备好在电脑端完成配对。</string>
     <string name="ui_the_setting_is_not_cleared_by_76cb4088" formatted="false">授权不会因任务结束、会话结束、后台、USB 拔出或 Binder 中断自动关闭；请使用上方策略选择“已关闭”。</string>
     <string name="ui_the_token_is_hidden_reveal_it_3d16c03e" formatted="false">令牌已隐藏；点击“查看令牌”后才能复制。</string>
-    <string name="ui_this_channel_has_no_persistent_configuration_2dab4478" formatted="false">此通道尚未完成持久配置；连接状态不会替代用户授权。</string>
-    <string name="ui_this_records_user_intent_selects_shizuku_d1e33de1" formatted="false">启用后会同时记录用户意图、选用 Shizuku，并在需要时请求系统授权。</string>
+    <string name="ui_this_channel_has_no_persistent_configuration_2dab4478" formatted="false">此通道尚未配置完成。连接后仍需你授权。</string>
+    <string name="ui_this_records_user_intent_selects_shizuku_d1e33de1" formatted="false">启用后会记住你的选择，并在需要时申请 Shizuku 授权。</string>
     <string name="ui_trust_s_ce4bb255">信任：%1$s</string>
     <string name="ui_user_authorized_files_saf_070a3e28" formatted="false">用户授权文件（SAF）</string>
     <string name="ui_version_license_and_source_5256f67e" formatted="false">版本、许可与源码</string>
@@ -99,4 +99,21 @@
     <string name="sett_root_manager_open" formatted="false">打开 Root 管理器</string>
     <string name="sett_root_manager_open_hint" formatted="false">先在 Root 管理器里授予本应用 Root，再回到这里启用该通道。</string>
     <string name="sett_shizuku_root_needs_permission" formatted="false">尚未获得 Shizuku 授权。请先在此请求权限，授权后再次点击启用并选用 Root 通道。</string>
+    <string name="sett_phone_control">手机控制</string>
+    <string name="sett_channel">控制通道</string>
+    <string name="sett_channel_none">选择用于操作手机的通道</string>
+    <string name="sett_channel_status">%1$s · %2$s · %3$s</string>
+    <string name="sett_screen">读屏与辅助操作</string>
+    <string name="sett_screen_off">已关闭，可先允许智能体请求读屏</string>
+    <string name="sett_screen_waiting">已允许请求读屏，等待系统无障碍服务连接</string>
+    <string name="sett_screen_connected">服务已连接，辅助操作已关闭</string>
+    <string name="sett_screen_actions">服务已连接，已开启辅助操作</string>
+    <string name="sett_back">返回</string>
+    <string name="sett_screen_needs_channel">已连接读屏，操作手机还需连接 Shizuku 或 ADB</string>
+    <string name="sett_screen_unsupported">当前版本仅支持读屏</string>
+    <string name="sett_screen_channel_help">请在“控制通道”中选好并连接 Shizuku 或 ADB。连接前，智能体无法通过无障碍操作手机。</string>
+    <string name="sett_screen_choose_channel">设置控制通道</string>
+    <string name="sett_allow_channel_connection">允许应用连接此通道</string>
+    <string name="sett_channel_enabled_grant">应用已启用 · 系统权限%1$s</string>
+    <string name="sett_channel_disabled_grant">应用未启用 · 系统权限%1$s</string>
 </resources>

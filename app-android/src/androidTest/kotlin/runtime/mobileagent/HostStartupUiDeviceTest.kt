@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import runtime.mobileagent.background.ImportWorkerRegistry
 import runtime.mobileagent.ui.HostInitializationScreen
 
 @RunWith(AndroidJUnit4::class)
@@ -19,7 +20,7 @@ class HostStartupUiDeviceTest {
     @Test fun failureShowsBoundedCodeAndForegroundRecoveryActions() {
         var retries = 0
         var exports = 0
-        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val context = compose.activity
         compose.setContent {
             HostInitializationScreen(true, HostStartupFailure(HostStartupStage.DATABASE, HostStartupError.STORAGE),
                 onRetry = { retries++ }, onExport = { exports++ })
@@ -49,6 +50,17 @@ class HostStartupUiDeviceTest {
             isAccessible = true
             invoke(app, context)
         }
+        // The isolated database does not isolate process-wide callbacks. The synthetic
+        // Application overwrites them during activation and clears them on close, even if
+        // the real instrumentation host was already READY and will never activate again.
+        val registry = ImportWorkerRegistry
+        val job = registry.handler
+        val cancel = registry.cancellationHandler
+        val batch = registry.batchHandler
+        val cancelBatch = registry.batchCancellationHandler
+        val consent = registry.consentHandler
+        val consentFailure = registry.consentFailureHandler
+        val uncaught = Thread.getDefaultUncaughtExceptionHandler()
         val deferred = MobileAgentApp.deferHostInitializationForInstrumentation
         try {
             MobileAgentApp.deferHostInitializationForInstrumentation = true
@@ -64,9 +76,21 @@ class HostStartupUiDeviceTest {
             app.ensureHostInitialized()
             org.junit.Assert.assertSame(container, app.container)
         } finally {
-            MobileAgentApp.deferHostInitializationForInstrumentation = deferred
-            if (app.isHostInitialized) { app.container.close(); app.database.close() }
-            root.deleteRecursively()
+            try {
+                if (app.isHostInitialized) {
+                    try { app.container.close() } finally { app.database.close() }
+                }
+            } finally {
+                registry.handler = job
+                registry.cancellationHandler = cancel
+                registry.batchHandler = batch
+                registry.batchCancellationHandler = cancelBatch
+                registry.consentHandler = consent
+                registry.consentFailureHandler = consentFailure
+                MobileAgentApp.deferHostInitializationForInstrumentation = deferred
+                Thread.setDefaultUncaughtExceptionHandler(uncaught)
+                root.deleteRecursively()
+            }
         }
     }
 }

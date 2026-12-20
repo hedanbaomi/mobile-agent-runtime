@@ -36,6 +36,9 @@ import runtime.mobileagent.feature.chat.ChatSessionUi
 import runtime.mobileagent.feature.chat.ChatToolApprovalUi
 import runtime.mobileagent.feature.chat.ChatUiState
 import runtime.mobileagent.feature.chat.ToolApprovalChoice
+import runtime.mobileagent.feature.chat.ConversationScreen
+import runtime.mobileagent.feature.chat.PhoneApprovalAction
+import runtime.mobileagent.feature.chat.PhoneToolApproval
 
 @RunWith(AndroidJUnit4::class)
 class ChatToolApprovalDetailUiTest {
@@ -79,6 +82,38 @@ class ChatToolApprovalDetailUiTest {
         compose.onNodeWithTag("chat.approval.approve").assertIsDisplayed().performClick()
         compose.onNodeWithTag("chat.approval.reject").assertIsDisplayed().performClick()
         assertEquals(listOf(ToolApprovalChoice.APPROVE, ToolApprovalChoice.REJECT), choices)
+    }
+
+    @Test
+    @OptIn(ExperimentalTestApi::class)
+    fun phoneDetailsRemainReadableWithLargeTypeInAShortWindow() {
+        val decisions = mutableListOf<ToolApprovalChoice>()
+        val phone = PhoneToolApproval(PhoneApprovalAction.SCROLL_BACKWARD, 159, true,
+            "synthetic arguments ".repeat(50), "Short instructions")
+        val prompt = ChatToolApprovalUi("phone", "device_act", "tool", externalEffect = true, phone = phone)
+        compose.setContent {
+            DeviceConfigurationOverride(
+                DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 190.dp)) then DeviceConfigurationOverride.FontScale(2f),
+            ) {
+                runtime.mobileagent.ui.AppLocalizedResources("en-US") {
+                    MaterialTheme {
+                        Box(Modifier.width(320.dp).height(190.dp)) {
+                            ConversationScreen(ChatUiState(pendingTool = prompt, streaming = true),
+                                ChatActions(onToolApproval = { decisions += it }), headerInShell = true)
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("chat.approval.phone.title", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.details", useUnmergedTree = true).assert(hasScrollAction())
+        compose.onNodeWithTag("chat.approval.phone.verify", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.phone.effect", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.phone.arguments", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.phone.help").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.approve").assertIsDisplayed()
+        compose.onNodeWithTag("chat.approval.reject").assertIsDisplayed().performClick()
+        assertEquals(listOf(ToolApprovalChoice.REJECT), decisions)
     }
 
     @Test

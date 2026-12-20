@@ -41,3 +41,18 @@
 -keepclassmembers class runtime.mobileagent.skills.tooling.WorkspaceMutation {
     java.lang.Long version;
 }
+
+# AgentDeviceAccessDeviceTest installs a recording shell on the production factory
+# and uses fake UI ports. Only Review needs these reflective test member names.
+-keepclassmembers class runtime.mobileagent.AgentsViewModel {
+    runtime.mobileagent.SettingsAuthorityPort authorityPort;
+    runtime.mobileagent.workspace.CanonicalWorkspaceSink canonicalWorkspaceSink;
+}
+-keepclassmembers class runtime.mobileagent.integration.RuntimeIntegration {
+    runtime.mobileagent.integration.RuntimeRunToolAssembly runToolAssembly;
+}
+-keepclassmembers class runtime.mobileagent.integration.RuntimeRunToolAssembly {
+    runtime.mobileagent.tooling.AuthorityManager authorityManager;
+    runtime.mobileagent.tooling.DangerousModeManager dangerousModeManager;
+    java.util.Map shellBackends;
+}

@@ -25,6 +25,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import runtime.mobileagent.observation.ScreenAccess
 import runtime.mobileagent.observation.ScreenObservationRegistry
 import runtime.mobileagent.observation.ScreenObservationService
 import runtime.mobileagent.observation.ScreenObservationToolExecutor
@@ -40,7 +41,7 @@ class ScreenObservationDeviceTest {
     private lateinit var automation: UiAutomation
     private var previousServices: String? = null
     private var previousEnabled = 0
-    private var previousConsent = false
+    private var previousAccess = ScreenAccess()
     private var restore = false
 
     @Before fun connect() = runBlocking {
@@ -49,7 +50,7 @@ class ScreenObservationDeviceTest {
         previousServices = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         previousEnabled = Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
         val registry = ScreenObservationRegistry.get(context)
-        previousConsent = registry.access.value.consent
+        previousAccess = registry.access.value
         restore = true
         val component = ComponentName(context, ScreenObservationService::class.java).flattenToString()
         val services = previousServices.orEmpty().split(':').filter { it.isNotBlank() }.toMutableSet().also { it.add(component) }
@@ -62,19 +63,20 @@ class ScreenObservationDeviceTest {
         withTimeout(10_000) { while (!registry.access.value.ready) delay(50) }
     }
 
-    @After fun disconnect() {
-        if (!restore) return
-        ScreenObservationRegistry.get(context).setConsent(previousConsent)
-        automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_SECURE_SETTINGS)
-        try {
-            Settings.Secure.putString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, previousServices)
-            Settings.Secure.putInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, previousEnabled)
-        } finally { automation.dropShellPermissionIdentity() }
+    @After fun disconnect(): Unit = runBlocking {
+        if (!restore) return@runBlocking
+        restore = false
+        restoreScreenFixture(
+            { check(ScreenObservationRegistry.get(context).setConsent(previousAccess.consent)) },
+            { check(ScreenObservationRegistry.get(context).setActionsAllowed(previousAccess.actionsAllowed)) },
+            { restoreServiceSelection(automation, context, previousServices, previousEnabled) },
+        )
     }
 
     @Test fun productionServiceReadsVisibleControlsAndOmitsPassword() = runBlocking {
         compose.setContent { Column {
             Text("screen-observation-fixture")
+            repeat(4) { Text("visible-row-$it") }
             BasicTextField("password-fixture-do-not-disclose", {}, visualTransformation = PasswordVisualTransformation())
         } }
         compose.waitForIdle()
@@ -87,7 +89,14 @@ class ScreenObservationDeviceTest {
         val text = (result as ToolResult.Value).json
         assertTrue(text, text.contains("screen-observation-fixture"))
         assertFalse(text.contains("password-fixture-do-not-disclose"))
+        val compact = ToolCall("compact", "device_observe", """{"package_name":"${context.packageName}","compact":true}""")
+        assertEquals(ToolResult.NeedsApproval, executor.invoke(compact))
+        val sparse = (executor.approve(compact.callId) as ToolResult.Value).json
+        assertTrue(sparse.contains("node_defaults"))
+        assertTrue(sparse.contains("screen-observation-fixture"))
+        assertFalse(sparse.contains("password-fixture-do-not-disclose"))
         registry.setConsent(false)
+        assertFalse(executor.authorizeReplay(compact))
         assertFalse(executor.authorizeReplay(call))
         assertTrue(executor.invoke(call) is ToolResult.Denied)
     }

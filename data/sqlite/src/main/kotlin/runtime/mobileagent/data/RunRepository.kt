@@ -230,6 +230,22 @@ class RunRepository(
         invocation
     }
 
+    fun invocationPermissionDecision(runId: String, invocationId: String): String? =
+        db.query("SELECT permission_decision FROM tool_invocations WHERE run_id=? AND invocation_id=?",
+            listOf(runId, invocationId)).singleOrNull()?.string("permission_decision")
+
+    /** Do not load earlier tool bodies, e.g. every prior screen tree, when answering one prompt. */
+    fun awaitingApproval(runId: String, invocationId: String? = null, callId: String? = null): List<ToolInvocation> {
+        val query = "SELECT * FROM tool_invocations WHERE run_id=? AND state IN ('WAITING_APPROVAL','PENDING')"
+        val order = " ORDER BY created_at,invocation_id"
+        val rows = when {
+            invocationId != null -> db.query("$query AND invocation_id=?", listOf(runId, invocationId))
+            callId != null -> db.query("$query AND call_id=?$order", listOf(runId, callId))
+            else -> db.query(query + order, listOf(runId))
+        }
+        return rows.map { it.toInvocation() }
+    }
+
     fun invocations(runId: String): List<ToolInvocation> =
         db.query("SELECT * FROM tool_invocations WHERE run_id=? ORDER BY created_at,invocation_id", listOf(runId))
             .map { it.toInvocation() }

@@ -29,13 +29,16 @@ class DiagnosticsLogLevelUiTest {
         val state = mutableStateOf(SettingsUiState(language = "zh-CN"))
         var enableRequests = 0
         compose.setContent {
-            MaterialTheme {
-                SettingsScreen(state.value, SettingsActions(
-                    onDiagnosticsEnabled = { enableRequests++ },
-                    onDiagnosticsLogLevel = { state.value = state.value.copy(diagnosticsLogLevel = it) },
-                ))
+            runtime.mobileagent.ui.AppLocalizedResources(state.value.language) {
+                MaterialTheme {
+                    SettingsScreen(state.value, SettingsActions(
+                        onDiagnosticsEnabled = { enableRequests++ },
+                        onDiagnosticsLogLevel = { state.value = state.value.copy(diagnosticsLogLevel = it) },
+                    ))
+                }
             }
         }
+        compose.onNodeWithTag("settings.open.privacy").performScrollTo().performClick()
         compose.onNodeWithTag("settings.diagnostics.level.info").performScrollTo().assertIsSelected()
         compose.onNodeWithTag("settings.diagnostics.level.debug").performClick()
         compose.onNodeWithTag("settings.diagnostics.level.debug").assertIsSelected()

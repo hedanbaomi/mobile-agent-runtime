@@ -7,6 +7,8 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import runtime.mobileagent.domain.Authority
+import runtime.mobileagent.feature.agents.WorkspacePickerAttachPhaseUi
 import runtime.mobileagent.feature.agents.WorkspacePickerErrorCodeUi
 import runtime.mobileagent.integration.WorkspaceAccessResult
 import runtime.mobileagent.skills.tooling.ToolError
@@ -83,6 +86,65 @@ class WorkspacePickerLoadMoreTest {
         assertEquals(listOf("dir-0", "dir-1"), vm.state.value.entries.map { it.name })
         assertFalse(vm.state.value.canLoadMore)
         assertFalse(vm.state.value.loadingMore)
+    }
+
+    @Test
+    fun shortcutVisitsProfileAndAnInFlightAttachCannotLoseItsResult(): Unit = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>() as Application
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val profile = (app.applicationInfo.uid / 100_000).toString()
+        val fixture = ScriptedPickerPort(
+            rootEntries = listOf(dir("storage")),
+            pages = mapOf(
+                "storage" to listOf(page("storage", listOf(dir("emulated")), null)),
+                "emulated" to listOf(page("emulated", listOf(dir(profile)), null)),
+                profile to listOf(page(profile, listOf(dir("root")), null)),
+                "root" to listOf(page("root", listOf(dir("child")), "more")),
+            ),
+        )
+        val started = CompletableDeferred<WorkspaceAttachRequest>()
+        val finish = CompletableDeferred<Unit>()
+        val port = object : WorkspacePickerPort by fixture {
+            override suspend fun attachPrivilegedDirectory(
+                authority: Authority, request: WorkspaceAttachRequest, target: WorkspacePickerTarget,
+            ): WorkspaceAccessResult {
+                started.complete(request)
+                finish.await()
+                return WorkspaceAccessResult.Failure(runtime.mobileagent.integration.WorkspaceAccessErrorCode.CONFLICT)
+            }
+        }
+        val vm = WorkspacePickerViewModel(app, port)
+        withTimeout(10_000) {
+            val location = vm.state.first { it.locations.isNotEmpty() }.locations.single()
+            instrumentation.runOnMainSync { vm.openLocation(location.id) }
+            val opened = vm.state.first { it.currentLabel == profile && !it.loading }
+            assertEquals(listOf("根目录", "storage", "emulated", profile), opened.breadcrumbs.map { it.label })
+            assertFalse(started.isCompleted)
+            instrumentation.runOnMainSync { vm.openEntry(opened.entries.single().id) }
+            val selected = vm.state.first { it.currentLabel == "root" && !it.loading }
+            assertTrue(selected.canUseCurrentDirectory)
+            assertFalse(started.isCompleted)
+            try {
+                instrumentation.runOnMainSync { vm.useCurrentDirectory() }
+                val request = started.await()
+                assertEquals("/storage/emulated/$profile/root", request.displayName)
+                assertEquals("root", (request.directory as FakeHandle).name)
+                instrumentation.runOnMainSync {
+                    vm.goParent()
+                    vm.openBreadcrumb("depth:0")
+                    vm.openEntry(selected.entries.single().id)
+                    vm.loadMore()
+                    vm.refresh()
+                    assertFalse(vm.chooseSafFallback())
+                }
+                assertEquals(WorkspacePickerAttachPhaseUi.ATTACHING, vm.state.value.attachPhase)
+            } finally { finish.complete(Unit) }
+            val result = vm.state.first { it.attachPhase == WorkspacePickerAttachPhaseUi.ERROR }
+            assertEquals(WorkspacePickerErrorCodeUi.CONFLICT, result.errorCode)
+            assertEquals("root", result.currentLabel)
+            instrumentation.runOnMainSync { vm.goParent() }
+            vm.state.first { it.currentLabel == profile && !it.loading }
+        }
     }
 
     private class FakeHandle(val name: String) : WorkspaceDirectoryHandle()

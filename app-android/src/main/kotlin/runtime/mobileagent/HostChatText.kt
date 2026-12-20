@@ -22,8 +22,11 @@ private var cachedHostChatLocale: CachedHostChatLocale? = null
  * Existing user/model payloads are untouched. Callers retain their existing choice of transient
  * UI state or durable error records; localization does not change that persistence boundary.
  */
-internal fun Context.hostChatText(resource: Int, vararg args: Any): String {
-    val root = applicationContext ?: return ActivityLocaleConfiguration().attach(this).resources.chatString(resource, args)
+internal fun Context.hostChatText(resource: Int, vararg args: Any): String =
+    hostChatResources().chatString(resource, args)
+
+internal fun Context.hostChatResources(): Resources {
+    val root = applicationContext ?: return ActivityLocaleConfiguration().attach(this).resources
     val identity = System.identityHashCode(root)
     val preference = root.getSharedPreferences(ActivityLocaleConfiguration.PREFERENCES, Context.MODE_PRIVATE)
         .getString(ActivityLocaleConfiguration.KEY, "system") ?: "system"
@@ -45,7 +48,7 @@ internal fun Context.hostChatText(resource: Int, vararg args: Any): String {
             cachedHostChatLocale = CachedHostChatLocale(identity, preference, systemLocales, it)
         }
     }
-    return localized.chatString(resource, args)
+    return localized
 }
 
 // An empty argument list requests a template, as with Resources.getString(id).

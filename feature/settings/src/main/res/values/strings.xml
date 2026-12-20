@@ -84,8 +84,8 @@
     <string name="ui_the_one_time_token_is_shown_208c3072" formatted="false">The one-time token is shown only temporarily on this Settings screen; make sure you are ready to complete pairing on the computer.</string>
     <string name="ui_the_setting_is_not_cleared_by_76cb4088" formatted="false">The setting is not cleared by task/session end, backgrounding, USB removal, or Binder loss; choose Disabled above to turn it off.</string>
     <string name="ui_the_token_is_hidden_reveal_it_3d16c03e" formatted="false">The token is hidden; reveal it before copying.</string>
-    <string name="ui_this_channel_has_no_persistent_configuration_2dab4478" formatted="false">This channel has no persistent configuration; connection state does not replace user authorization.</string>
-    <string name="ui_this_records_user_intent_selects_shizuku_d1e33de1" formatted="false">This records user intent, selects Shizuku, and requests the platform grant when needed.</string>
+    <string name="ui_this_channel_has_no_persistent_configuration_2dab4478" formatted="false">Setup is incomplete. A connection alone does not grant access.</string>
+    <string name="ui_this_records_user_intent_selects_shizuku_d1e33de1" formatted="false">This saves your choice, selects Shizuku and requests system permission if needed.</string>
     <string name="ui_trust_s_ce4bb255">Trust: %1$s</string>
     <string name="ui_user_authorized_files_saf_070a3e28" formatted="false">User-authorized files (SAF)</string>
     <string name="ui_version_license_and_source_5256f67e" formatted="false">Version, license and source</string>
@@ -99,4 +99,21 @@
     <string name="sett_root_manager_open" formatted="false">Open Root manager</string>
     <string name="sett_root_manager_open_hint" formatted="false">Grant this app root in your su manager, then return here and enable the channel.</string>
     <string name="sett_shizuku_root_needs_permission" formatted="false">Shizuku permission is not granted. Request it here, then click enable again to select the Root channel.</string>
+    <string name="sett_phone_control">Phone control</string>
+    <string name="sett_channel">Control channel</string>
+    <string name="sett_channel_none">Choose a channel to control this phone</string>
+    <string name="sett_channel_status">%1$s · %2$s · %3$s</string>
+    <string name="sett_screen">Screen access and actions</string>
+    <string name="sett_screen_off">Off · Allow screen requests to get started</string>
+    <string name="sett_screen_waiting">Screen requests allowed · Waiting for accessibility</string>
+    <string name="sett_screen_connected">Service connected · Assisted actions off</string>
+    <string name="sett_screen_actions">Service connected · Assisted actions enabled</string>
+    <string name="sett_back">Back</string>
+    <string name="sett_screen_needs_channel">Screen reading connected · Connect Shizuku or ADB for actions</string>
+    <string name="sett_screen_unsupported">This build supports screen reading only</string>
+    <string name="sett_screen_channel_help">Go to Control channel and connect Shizuku or ADB. Until then, the assistant cannot perform actions.</string>
+    <string name="sett_screen_choose_channel">Set up control channel</string>
+    <string name="sett_allow_channel_connection">Allow the app to connect</string>
+    <string name="sett_channel_enabled_grant">Enabled in this app · System permission: %1$s</string>
+    <string name="sett_channel_disabled_grant">Disabled in this app · System permission: %1$s</string>
 </resources>

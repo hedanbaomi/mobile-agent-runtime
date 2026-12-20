@@ -57,7 +57,10 @@ internal object ScreenObservationWait {
             if (!authorized()) throw ScreenObservationException(ACCESS_CHANGED)
             // Capture the event counter before reading, so a concurrent event is never lost.
             val before = port.changes.value
-            val snapshot = capture(port, expectedPackage)
+            // Registry snapshots are stamped from changes at capture start. Until it advances,
+            // traversing the tree cannot satisfy the sequence constraint. StateFlow also
+            // delivers a callback that raced the subscription below.
+            val snapshot = if (afterSequence != null && before <= afterSequence) null else capture(port, expectedPackage)
             if (snapshot != null && snapshot.stable &&
                 (afterSequence == null || snapshot.sequence > afterSequence) &&
                 (text == null || snapshot.nodes.any { text in it.text || text in it.description })) {

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,10 +36,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -204,6 +207,11 @@ data class SettingsUiState(
      * offers an explicit recovery action for each; nothing recovers automatically.
      */
     val rootRecoveryRequired: List<String> = emptyList(),
+    /** Stored selection, including "system", when language already holds the effective locale. */
+    val languagePreference: String? = null,
+    /** Read-only projections. The tool broker always checks admission again on dispatch. */
+    val screenActionsSupported: Boolean = true,
+    val screenActionChannelReady: Boolean = false,
 )
 
 data class SettingsActions(
@@ -276,20 +284,77 @@ fun SettingsScreen(
     actions: SettingsActions = SettingsActions(),
     modifier: Modifier = Modifier,
     showPageTitle: Boolean = true,
+    notificationSettings: (@Composable () -> Unit)? = null,
+    onPageChanged: ((String?, (() -> Unit)?) -> Unit)? = null,
+    onDraftChanged: ((Boolean, (() -> Unit)?) -> Unit)? = null,
+    onRequestClose: (() -> Unit)? = null,
+    phoneShortcut: PhoneControlPage? = null,
+    onPhoneNavigation: (PhoneControlPage?) -> Unit = {},
+    drafts: SettingsEditDrafts = remember { SettingsEditDrafts() },
 ) {
     val zh = state.language.equals("zh-CN", true) || state.language.equals("system", true)
-    var languageMenu by remember { mutableStateOf(false) }
-    var themeMenu by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var returnToScreen by rememberSaveable { mutableStateOf(false) }
+    val section = when (phoneShortcut) {
+        PhoneControlPage.SCREEN -> SettingsSection.SCREEN
+        PhoneControlPage.CHANNEL -> SettingsSection.CHANNEL
+        null -> page
+    }
+    val homeScroll = rememberScrollState()
+    val scroll = if (section == null) homeScroll else androidx.compose.runtime.key(section) { rememberScrollState() }
+    val apiKey = drafts.key(state.webSearchProviderId)
+    val draftPrompt = drafts.prompt(state.globalRootPrompt)
+    LaunchedEffect(state.webSearchProviderId, state.globalRootPrompt, state.globalRootPromptUnlocked) {
+        drafts.reconcile(state)
+    }
+    val dirty = (section == SettingsSection.SEARCH && apiKey.isNotEmpty()) ||
+        (section == SettingsSection.PROMPT && draftPrompt != state.globalRootPrompt)
+    val title = if (phoneShortcut == PhoneControlPage.SCREEN) stringResource(R.string.sett_phone_control)
+        else section?.let { stringResource(it.title) }
+    val latestClose by rememberUpdatedState({
+        drafts.clear()
+        when (phoneShortcut) {
+            PhoneControlPage.SCREEN -> onPhoneNavigation(null)
+            PhoneControlPage.CHANNEL -> onPhoneNavigation(PhoneControlPage.SCREEN)
+            null -> {
+                page = if (section == SettingsSection.CHANNEL && returnToScreen) SettingsSection.SCREEN else null
+                returnToScreen = false
+            }
+        }
+    })
+    val close = remember { { latestClose() } }
+    val back = onRequestClose ?: close
+    LaunchedEffect(phoneShortcut != null) {
+        if (phoneShortcut != null) {
+            drafts.clear()
+            returnToScreen = false
+            page = null
+            homeScroll.scrollTo(0)
+        }
+    }
+    val latestHasWiredToken by rememberUpdatedState(state.wiredPairing.hasToken)
+    val latestCancelWiredPairing by rememberUpdatedState(actions.onCancelWiredPairing)
+    val onChannel = section == SettingsSection.CHANNEL
+    DisposableEffect(onChannel) {
+        onDispose {
+            if (onChannel && latestHasWiredToken) latestCancelWiredPairing()
+        }
+    }
+    LaunchedEffect(title) { onPageChanged?.invoke(title, if (section != null) back else null) }
+    LaunchedEffect(section, dirty) { onDraftChanged?.invoke(dirty, if (section != null) close else null) }
     Column(
         modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .testTag("settings.screen"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (showPageTitle) {
-            Text(stringResource(R.string.sett_title), style = MaterialTheme.typography.headlineSmall)
+        if (section != null && onPageChanged == null) {
+            TextButton(onClick = back, modifier = Modifier.testTag("settings.section.back")) {
+                Text(stringResource(R.string.sett_back))
+            }
         }
+        if (showPageTitle) Text(title ?: stringResource(R.string.sett_title), style = MaterialTheme.typography.headlineSmall)
         if (state.error != null) {
             Card(
                 Modifier.fillMaxWidth(),
@@ -303,257 +368,261 @@ fun SettingsScreen(
                 )
             }
         }
-        Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.sett_appearance_language), style = MaterialTheme.typography.titleMedium)
-                SelectorRow(if (zh) "语言" else "Language", state.language, { languageMenu = true }) {
-                    DropdownMenu(languageMenu, { languageMenu = false }) {
-                        listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to if (zh) "跟随系统" else "System").forEach { (key, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
-                        }
-                    }
-                }
-                SelectorRow(if (zh) "主题" else "Theme", state.themeMode, { themeMenu = true }) {
-                    DropdownMenu(themeMenu, { themeMenu = false }) {
-                        listOf("light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff").forEach { (key, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
-                        }
-                    }
-                }
+        when (section) {
+            null -> {
+                PhoneControlOverview(state, state.channelSummary(zh)) { page = it }
+                AppearanceSettings(state, actions, zh, notificationSettings)
+                SettingsDirectory(onSelect = { page = it }, onAbout = actions.onOpenAbout)
             }
-        }
-        Card(Modifier.fillMaxWidth().testTag("settings.web_search")) {
-            var apiKey by remember(state.webSearchProviderId) { mutableStateOf("") }
-            var providerMenu by remember { mutableStateOf(false) }
-            val providerName = WebSearchProvider.fromId(state.webSearchProviderId)?.displayName.orEmpty()
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.sett_search_title), style = MaterialTheme.typography.titleMedium)
-                SelectorRow(if (zh) "搜索服务商" else "Search provider", providerName.ifBlank { if (zh) "请选择" else "Select" }, { providerMenu = true }) {
-                    DropdownMenu(providerMenu, { providerMenu = false }) {
-                        WebSearchProvider.entries.forEach { provider ->
-                            DropdownMenuItem(text = { Text(provider.displayName) }, onClick = {
-                                providerMenu = false; apiKey = ""; actions.onWebSearchProvider(provider.id)
-                            }, modifier = Modifier.testTag("settings.web_search.provider.${provider.id}"))
-                        }
-                    }
-                }
-                Text(
-                    stringResource(R.string.sett_search_key_help),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (state.webSearchProviderId == WebSearchProvider.DEEPSEEK.id) {
-                    Text(stringResource(R.string.sett_search_deepseek_help), style = MaterialTheme.typography.bodySmall)
-                }
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    modifier = Modifier.fillMaxWidth().testTag("settings.web_search.key"),
-                    label = { Text("$providerName API Key") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { actions.onSaveWebSearch(state.webSearchProviderId, apiKey); apiKey = "" }, enabled = apiKey.isNotBlank()) {
-                        Text(stringResource(R.string.sett_search_save_enable))
-                    }
-                    if (state.webSearchConfigured) {
-                        OutlinedButton(onClick = { actions.onClearWebSearch(state.webSearchProviderId) }) { Text(stringResource(R.string.sett_search_remove_key)) }
-                    }
-                }
-                SettingSwitch(
-                    if (zh) "启用搜索服务" else "Enable search service",
-                    state.webSearchEnabled,
-                    { actions.onWebSearchEnabled(state.webSearchProviderId, it) },
-                )
-                Text(
-                    if (zh) "${providerName}：${if (state.webSearchConfigured) "密钥已保存" else "未配置密钥"}。搜索结果不可信，应用不会自动打开网页。"
-                    else "$providerName: ${if (state.webSearchConfigured) "key saved" else "no key"}. Results are untrusted; pages are not opened automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (state.webSearchState.isNotBlank()) Text(state.webSearchState, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Card(Modifier.fillMaxWidth().testTag("settings.root_prompt")) {
-            var draftPrompt by remember(state.globalRootPrompt, state.globalRootPromptUnlocked) {
-                mutableStateOf(state.globalRootPrompt)
-            }
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.sett_root_prompt_title), style = MaterialTheme.typography.titleMedium)
-                Text(
-                    stringResource(R.string.sett_root_prompt_help),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (!state.globalRootPromptUnlocked) {
-                    OutlinedButton(onClick = actions.onUnlockRootPrompt) { Text(stringResource(R.string.sett_root_prompt_unlock)) }
+            SettingsSection.CHANNEL -> AuthoritySettingsCard(state, actions, zh, Modifier)
+            SettingsSection.SCREEN -> ScreenObservationCard(state, actions, state.channelSummary(zh)) {
+                if (phoneShortcut != null) {
+                    onPhoneNavigation(PhoneControlPage.CHANNEL)
                 } else {
-                    OutlinedTextField(draftPrompt, { draftPrompt = it }, minLines = 4, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { actions.onSaveRootPrompt(draftPrompt) }) { Text(stringResource(R.string.sett_root_prompt_save)) }
-                        OutlinedButton(onClick = actions.onRestoreRootPrompt) { Text(stringResource(R.string.sett_root_prompt_restore)) }
+                    returnToScreen = true
+                    page = SettingsSection.CHANNEL
+                }
+            }
+            SettingsSection.SEARCH -> SearchSettings(state, actions, zh, apiKey) {
+                drafts.changeKey(state.webSearchProviderId, it)
+            }
+            SettingsSection.PROMPT -> PromptSettings(state, actions, draftPrompt) {
+                drafts.changePrompt(state.globalRootPrompt, it)
+            }
+            SettingsSection.PRIVACY -> PrivacySettings(state, actions, zh)
+            SettingsSection.BACKUP -> BackupSettings(state, actions, zh)
+            SettingsSection.FEATURES -> FeatureSettings(state, actions, zh)
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
+    notificationSettings: (@Composable () -> Unit)?) {
+    var languageMenu by remember { mutableStateOf(false) }
+    var themeMenu by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.sett_appearance_language), style = MaterialTheme.typography.titleMedium)
+            val systemLabel = if (zh) "跟随系统" else "System"
+            val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
+            val preference = state.languagePreference ?: state.language
+            val languageLabel = languageChoices.firstOrNull { it.first == preference }?.second ?: preference
+            SelectorRow(if (zh) "语言" else "Language", languageLabel, { languageMenu = true }) {
+                DropdownMenu(languageMenu, { languageMenu = false }) {
+                    languageChoices.forEach { (key, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
                     }
-                    Text(
-                        "r${state.globalRootPromptRevision} · ${state.globalRootPromptUpdatedAt}",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
                 }
             }
-        }
-        AuthoritySettingsCard(state, actions, zh)
-        ScreenObservationCard(state, actions)
-        Card(Modifier.fillMaxWidth().testTag("settings.privacy_diagnostics")) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.sett_privacy_diagnostics), style = MaterialTheme.typography.titleMedium)
-                SettingSwitch(if (zh) "匿名使用统计" else "Anonymous usage statistics", state.statsEnabled, actions.onStats,
-                    modifier = Modifier.testTag("settings.stats.switch"), labelClickable = true)
-                Text(
-                    stringResource(R.string.sett_stats_help),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                SettingSwitch(if (zh) "显示请求检查器" else "Show request inspector", state.requestInspectionEnabled, actions.onRequestInspection)
-                SettingSwitch(if (zh) "应用内诊断记录（默认关闭）" else "In-app diagnostics (off by default)", state.diagnosticsEnabled, actions.onDiagnosticsEnabled)
-                Text(stringResource(R.string.sett_log_level), style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (level in listOf("INFO", "DEBUG")) {
-                        FilterChip(
-                            selected = state.diagnosticsLogLevel == level,
-                            onClick = { actions.onDiagnosticsLogLevel(level) },
-                            label = { Text(level) },
-                            modifier = Modifier.testTag("settings.diagnostics.level.${level.lowercase()}"),
-                        )
+            val themeChoices = listOf("system" to systemLabel, "light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff")
+            val themeLabel = if (state.themeMode == "system") systemLabel
+                else themeChoices.firstOrNull { it.first == state.themeMode }?.second ?: state.themeMode
+            SelectorRow(if (zh) "主题" else "Theme", themeLabel, { themeMenu = true }) {
+                DropdownMenu(themeMenu, { themeMenu = false }) {
+                    themeChoices.forEach { (key, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
                     }
                 }
-                Text(
-                    if (zh) "${if (state.diagnosticsEnabled) "已开启" else "已关闭"} · ${formatDiagnosticBytes(state.diagnosticsSizeBytes)} / ${formatDiagnosticBytes(state.diagnosticsLimitBytes)}"
-                    else "${if (state.diagnosticsEnabled) "On" else "Off"} · ${formatDiagnosticBytes(state.diagnosticsSizeBytes)} / ${formatDiagnosticBytes(state.diagnosticsLimitBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    if (state.diagnosticsLogLevel == "DEBUG") {
-                        if (zh) "DEBUG 记录详细进度和视觉处理文本；凭据会过滤，分享前检查敏感内容。"
-                        else "DEBUG records detailed progress and Vision text. Credentials are filtered; check sensitive content before sharing."
-                    } else {
-                        if (zh) "INFO 记录阶段、结果与错误，不记录视觉处理正文。"
-                        else "INFO records stages, results and errors, without Vision bodies."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    stringResource(R.string.sett_diagnostics_rotation),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = actions.onExportDiagnostics) { Text(stringResource(R.string.sett_diagnostics_export)) }
-                    OutlinedButton(onClick = actions.onClearDiagnostics, enabled = state.diagnosticsSizeBytes > 0) { Text(stringResource(R.string.sett_diagnostics_clear)) }
-                }
-                val diagnosticsMessage = state.diagnosticsFeedback.text(zh).ifBlank { state.diagnosticsState }
-                if (diagnosticsMessage.isNotBlank()) Text(diagnosticsMessage, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.diagnostics.feedback"))
-                Text(stringResource(R.string.sett_diagnostics_secrets), style = MaterialTheme.typography.bodySmall)
             }
+            notificationSettings?.invoke()
         }
-        Card(Modifier.fillMaxWidth().testTag("settings.data_backup")) {
-            var importHelpExpanded by remember { mutableStateOf(false) }
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.sett_data_backup), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = actions.onOpenArchivedConversations, modifier = Modifier.testTag("settings.archived_conversations")) {
-                    Text(stringResource(R.string.sett_archived_conversations))
-                }
-                Text(
-                    if (zh) {
-                        "ZIP 保存到所选位置，提供方可能上传或同步。扩展内容默认关闭，密钥与授权不导出。上限 512 MiB，单项 32 MiB。"
-                    } else {
-                        "Saves a ZIP to your chosen location; its provider may upload or sync it. Optional content is off by default; keys and grants are excluded. Limits: 512 MiB total, 32 MiB per item."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = actions.onExport) { Text(stringResource(R.string.sett_export)) }
-                    OutlinedButton(onClick = actions.onImport) { Text(stringResource(R.string.sett_import)) }
-                }
-                if (state.exportState.isNotBlank()) Text(state.exportState, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { importHelpExpanded = !importHelpExpanded }) {
-                    Text(if (importHelpExpanded) { if (zh) "收起导入说明" else "Hide import help" } else { if (zh) "导入兼容说明" else "Import compatibility help" })
-                }
-                if (importHelpExpanded) Text(
-                    stringResource(R.string.sett_import_help),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = actions.onOpenProviders) { Text(stringResource(R.string.sett_configure_provider)) }
-                    OutlinedButton(onClick = actions.onOpenAgents) { Text(stringResource(R.string.sett_review_agent)) }
+    }
+}
+
+@Composable
+private fun SearchSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
+    apiKey: String, editKey: (String) -> Unit) {
+    Card(Modifier.fillMaxWidth().testTag("settings.web_search")) {
+        var providerMenu by remember { mutableStateOf(false) }
+        val providerName = WebSearchProvider.fromId(state.webSearchProviderId)?.displayName.orEmpty()
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectorRow(if (zh) "搜索服务商" else "Search provider", providerName.ifBlank { if (zh) "请选择" else "Select" }, { providerMenu = true }) {
+                DropdownMenu(providerMenu, { providerMenu = false }) {
+                    WebSearchProvider.entries.forEach { provider ->
+                        DropdownMenuItem(text = { Text(provider.displayName) }, onClick = {
+                            providerMenu = false; editKey(""); actions.onWebSearchProvider(provider.id)
+                        }, modifier = Modifier.testTag("settings.web_search.provider.${provider.id}"))
+                    }
                 }
             }
-        }
-        Card(Modifier.fillMaxWidth().testTag("settings.feature_entry")) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.sett_feature_entry), style = MaterialTheme.typography.titleMedium)
-                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = false, onClick = actions.onOpenProviders, label = { Text(stringResource(R.string.sett_entry_providers)) })
-                    FilterChip(selected = false, onClick = actions.onOpenKnowledge, label = { Text(stringResource(R.string.sett_entry_knowledge)) })
-                    FilterChip(selected = false, onClick = actions.onOpenSkills, label = { Text(stringResource(R.string.sett_entry_skills)) })
+            Text(
+                stringResource(R.string.sett_search_key_help),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.webSearchProviderId == WebSearchProvider.DEEPSEEK.id) {
+                Text(stringResource(R.string.sett_search_deepseek_help), style = MaterialTheme.typography.bodySmall)
+            }
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = editKey,
+                modifier = Modifier.fillMaxWidth().testTag("settings.web_search.key"),
+                label = { Text("$providerName API Key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            ActionRow {
+                Button(onClick = { actions.onSaveWebSearch(state.webSearchProviderId, apiKey) }, enabled = apiKey.isNotBlank()) {
+                    Text(stringResource(R.string.sett_search_save_enable))
                 }
-                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = false, onClick = actions.onOpenAnnouncements, label = { Text(stringResource(R.string.sett_entry_news)) })
-                    OutlinedButton(onClick = actions.onOpenMcpSettings, enabled = state.mcpEntryEnabled) { Text(stringResource(R.string.sett_entry_mcp)) }
+                if (state.webSearchConfigured) {
+                    OutlinedButton(onClick = { actions.onClearWebSearch(state.webSearchProviderId) }) { Text(stringResource(R.string.sett_search_remove_key)) }
+                }
+            }
+            SettingSwitch(
+                if (zh) "启用搜索服务" else "Enable search service",
+                state.webSearchEnabled,
+                { actions.onWebSearchEnabled(state.webSearchProviderId, it) },
+            )
+            Text(
+                if (zh) "${providerName}：${if (state.webSearchConfigured) "密钥已保存" else "未配置密钥"}。搜索结果不可信，应用不会自动打开网页。"
+                else "$providerName: ${if (state.webSearchConfigured) "key saved" else "no key"}. Results are untrusted; pages are not opened automatically.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.webSearchState.isNotBlank()) Text(state.webSearchState, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun PromptSettings(state: SettingsUiState, actions: SettingsActions, draftPrompt: String, edit: (String) -> Unit) {
+    Card(Modifier.fillMaxWidth().testTag("settings.root_prompt")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.sett_root_prompt_help),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!state.globalRootPromptUnlocked) {
+                OutlinedButton(onClick = actions.onUnlockRootPrompt) { Text(stringResource(R.string.sett_root_prompt_unlock)) }
+            } else {
+                OutlinedTextField(draftPrompt, edit, minLines = 4,
+                    modifier = Modifier.fillMaxWidth().testTag("settings.root_prompt.input"))
+                ActionRow {
+                    Button(onClick = { actions.onSaveRootPrompt(draftPrompt) }) { Text(stringResource(R.string.sett_root_prompt_save)) }
+                    OutlinedButton(onClick = actions.onRestoreRootPrompt) { Text(stringResource(R.string.sett_root_prompt_restore)) }
                 }
                 Text(
-                    if (state.mcpDisabledReason == "适配器报告已配置端点后，MCP 设置才可用。" && !zh)
-                        "MCP settings are available after the adapter reports a configured endpoint."
-                    else state.mcpDisabledReason,
-                    style = MaterialTheme.typography.bodySmall,
+                    "r${state.globalRootPromptRevision} · ${state.globalRootPromptUpdatedAt}",
+                    style = MaterialTheme.typography.labelSmall,
                 )
-            }
-        }
-        Card(Modifier.fillMaxWidth().testTag("settings.about")) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.about_title), style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(onClick = actions.onOpenAbout, modifier = Modifier.testTag("settings.open_about")) {
-                    Text(stringResource(R.string.ui_version_license_and_source_5256f67e))
-                }
             }
         }
     }
 }
 
 @Composable
-private fun ScreenObservationCard(state: SettingsUiState, actions: SettingsActions) {
-    var confirming by remember { mutableStateOf(false) }
-    var confirmingActions by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth().testTag("settings.screen_observation")) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.sett_observation_title), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.sett_observation_help))
-            SettingSwitch(stringResource(R.string.sett_observation_allow), state.screenObservationEnabled,
-                { if (it) confirming = true else actions.onScreenObservationEnabled(false) },
-                modifier = Modifier.testTag("settings.screen_observation.enabled"))
-            SettingSwitch(stringResource(R.string.sett_observation_actions_allow), state.screenActionsEnabled,
-                { if (it) confirmingActions = true else actions.onScreenActionsEnabled(false) },
-                enabled = state.screenObservationEnabled,
-                modifier = Modifier.testTag("settings.screen_observation.actions"))
-            Text(stringResource(R.string.sett_observation_actions_help), style = MaterialTheme.typography.bodySmall)
-            Text(stringResource(when {
-                !state.screenObservationEnabled -> R.string.sett_observation_disabled
-                state.screenObservationConnected -> R.string.sett_observation_connected
-                else -> R.string.sett_observation_waiting
-            }), modifier = Modifier.testTag("settings.screen_observation.status"))
-            OutlinedButton(onClick = actions.onOpenAccessibilitySettings,
-                modifier = Modifier.testTag("settings.screen_observation.settings")) {
-                Text(stringResource(R.string.sett_observation_open_settings))
+@OptIn(ExperimentalLayoutApi::class)
+private fun PrivacySettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean) {
+    Card(Modifier.fillMaxWidth().testTag("settings.privacy_diagnostics")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingSwitch(if (zh) "匿名使用统计" else "Anonymous usage statistics", state.statsEnabled, actions.onStats,
+                modifier = Modifier.testTag("settings.stats.switch"), labelClickable = true)
+            Text(
+                stringResource(R.string.sett_stats_help),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SettingSwitch(if (zh) "显示请求检查器" else "Show request inspector", state.requestInspectionEnabled, actions.onRequestInspection)
+            SettingSwitch(if (zh) "应用内诊断记录（默认关闭）" else "In-app diagnostics (off by default)", state.diagnosticsEnabled, actions.onDiagnosticsEnabled)
+            Text(stringResource(R.string.sett_log_level), style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (level in listOf("INFO", "DEBUG")) {
+                    FilterChip(
+                        selected = state.diagnosticsLogLevel == level,
+                        onClick = { actions.onDiagnosticsLogLevel(level) },
+                        label = { Text(level) },
+                        modifier = Modifier.testTag("settings.diagnostics.level.${level.lowercase()}"),
+                    )
+                }
             }
-            Text(stringResource(R.string.sett_observation_setup),
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (zh) "${if (state.diagnosticsEnabled) "已开启" else "已关闭"} · ${formatDiagnosticBytes(state.diagnosticsSizeBytes)} / ${formatDiagnosticBytes(state.diagnosticsLimitBytes)}"
+                else "${if (state.diagnosticsEnabled) "On" else "Off"} · ${formatDiagnosticBytes(state.diagnosticsSizeBytes)} / ${formatDiagnosticBytes(state.diagnosticsLimitBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                if (state.diagnosticsLogLevel == "DEBUG") {
+                    if (zh) "DEBUG 记录详细进度和视觉处理文本；凭据会过滤，分享前检查敏感内容。"
+                    else "DEBUG records detailed progress and Vision text. Credentials are filtered; check sensitive content before sharing."
+                } else {
+                    if (zh) "INFO 记录阶段、结果与错误，不记录视觉处理正文。"
+                    else "INFO records stages, results and errors, without Vision bodies."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.sett_diagnostics_rotation),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = actions.onExportDiagnostics) { Text(stringResource(R.string.sett_diagnostics_export)) }
+                OutlinedButton(onClick = actions.onClearDiagnostics, enabled = state.diagnosticsSizeBytes > 0) { Text(stringResource(R.string.sett_diagnostics_clear)) }
+            }
+            val diagnosticsMessage = state.diagnosticsFeedback.text(zh).ifBlank { state.diagnosticsState }
+            if (diagnosticsMessage.isNotBlank()) Text(diagnosticsMessage, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("settings.diagnostics.feedback"))
+            Text(stringResource(R.string.sett_diagnostics_secrets), style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (confirming) AlertDialog(onDismissRequest = { confirming = false },
-        title = { Text(stringResource(R.string.sett_observation_disclosure_title)) },
-        text = { Text(stringResource(R.string.sett_observation_disclosure)) },
-        confirmButton = { TextButton(onClick = { confirming = false; actions.onScreenObservationEnabled(true) }) { Text(stringResource(R.string.sett_observation_confirm)) } },
-        dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } })
-    if (confirmingActions) AlertDialog(onDismissRequest = { confirmingActions = false },
-        title = { Text(stringResource(R.string.sett_observation_actions_title)) },
-        text = { Text(stringResource(R.string.sett_observation_actions_disclosure)) },
-        confirmButton = { TextButton(onClick = { confirmingActions = false; actions.onScreenActionsEnabled(true) }) {
-            Text(stringResource(R.string.sett_observation_actions_confirm)) } },
-        dismissButton = { TextButton(onClick = { confirmingActions = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } })
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun BackupSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean) {
+    Card(Modifier.fillMaxWidth().testTag("settings.data_backup")) {
+        var importHelpExpanded by remember { mutableStateOf(false) }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = actions.onOpenArchivedConversations, modifier = Modifier.testTag("settings.archived_conversations")) {
+                Text(stringResource(R.string.sett_archived_conversations))
+            }
+            Text(
+                if (zh) {
+                    "ZIP 保存到所选位置，提供方可能上传或同步。扩展内容默认关闭，密钥与授权不导出。上限 512 MiB，单项 32 MiB。"
+                } else {
+                    "Saves a ZIP to your chosen location; its provider may upload or sync it. Optional content is off by default; keys and grants are excluded. Limits: 512 MiB total, 32 MiB per item."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            ActionRow {
+                Button(onClick = actions.onExport) { Text(stringResource(R.string.sett_export)) }
+                OutlinedButton(onClick = actions.onImport) { Text(stringResource(R.string.sett_import)) }
+            }
+            if (state.exportState.isNotBlank()) Text(state.exportState, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { importHelpExpanded = !importHelpExpanded }) {
+                Text(if (importHelpExpanded) { if (zh) "收起导入说明" else "Hide import help" } else { if (zh) "导入兼容说明" else "Import compatibility help" })
+            }
+            if (importHelpExpanded) Text(
+                stringResource(R.string.sett_import_help),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = actions.onOpenProviders) { Text(stringResource(R.string.sett_configure_provider)) }
+                OutlinedButton(onClick = actions.onOpenAgents) { Text(stringResource(R.string.sett_review_agent)) }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun FeatureSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean) {
+    Card(Modifier.fillMaxWidth().testTag("settings.feature_entry")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = false, onClick = actions.onOpenProviders, label = { Text(stringResource(R.string.sett_entry_providers)) })
+                FilterChip(selected = false, onClick = actions.onOpenKnowledge, label = { Text(stringResource(R.string.sett_entry_knowledge)) })
+                FilterChip(selected = false, onClick = actions.onOpenSkills, label = { Text(stringResource(R.string.sett_entry_skills)) })
+            }
+            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = false, onClick = actions.onOpenAnnouncements, label = { Text(stringResource(R.string.sett_entry_news)) })
+                OutlinedButton(onClick = actions.onOpenMcpSettings, enabled = state.mcpEntryEnabled) { Text(stringResource(R.string.sett_entry_mcp)) }
+            }
+            Text(
+                if (state.mcpDisabledReason == "适配器报告已配置端点后，MCP 设置才可用。" && !zh)
+                    "MCP settings are available after the adapter reports a configured endpoint."
+                else state.mcpDisabledReason,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
 }
 
 @Composable
@@ -562,6 +631,7 @@ private fun AuthoritySettingsCard(
     state: SettingsUiState,
     actions: SettingsActions,
     chinese: Boolean,
+    modifier: Modifier,
 ) {
     var authorityMenu by remember { mutableStateOf(false) }
     var dangerousMenu by remember { mutableStateOf(false) }
@@ -577,13 +647,7 @@ private fun AuthoritySettingsCard(
         durableDangerousMode != DangerousMode.DISABLED.name ||
         displayedDangerousMode != DangerousMode.DISABLED.name
     val selectedLabel = authorityLabel(state.selectedAuthority, chinese)
-    val selectedProvider = when (state.selectedAuthority) {
-        "SHIZUKU" -> state.shizukuAuthority
-        "WIRED_ADB" -> state.wiredAdbAuthority
-        "ROOT_DIRECT" -> state.rootDirectAuthority
-        "SHIZUKU_ROOT" -> state.shizukuRootAuthority
-        else -> null
-    }
+    val selectedProvider = state.selectedProvider()
     val isRootSelected = state.selectedAuthority == "ROOT_DIRECT" || state.selectedAuthority == "SHIZUKU_ROOT"
     // Root Shell has independent channel consent. ADB-level channels still require Dangerous
     // Mode, in addition to the same live platform/service facts used by their tool exposure.
@@ -596,7 +660,7 @@ private fun AuthoritySettingsCard(
     } == true
     val safConfigured = state.safWorkspace.configured || state.safWorkspace.status == "GRANT_LOST"
 
-    Card(Modifier.fillMaxWidth().testTag("settings.authorities")) {
+    Card(modifier.fillMaxWidth().testTag("settings.authorities")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.ui_commands_and_authorities_7f33a147), style = MaterialTheme.typography.titleMedium)
             Text(
@@ -639,6 +703,7 @@ private fun AuthoritySettingsCard(
                 Modifier.testTag("settings.workspace.internal"),
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProviderLifecycleBlock(
                 state = state.shizukuAuthority,
                 label = "Shizuku",
@@ -658,6 +723,7 @@ private fun AuthoritySettingsCard(
                 style = MaterialTheme.typography.bodySmall,
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProviderLifecycleBlock(
                 state = state.wiredAdbAuthority,
                 label = if (chinese) "有线 ADB（设备常驻）" else "USB ADB (device resident)",
@@ -708,6 +774,7 @@ private fun AuthoritySettingsCard(
                 modifier = Modifier.testTag("settings.wired_adb.usb.instructions"),
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProviderLifecycleBlock(
                 state = state.rootDirectAuthority,
                 label = stringResource(R.string.sett_authority_root_direct),
@@ -752,6 +819,7 @@ private fun AuthoritySettingsCard(
                 onAcknowledge = actions.onAcknowledgeRootRecovery,
             )
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProviderLifecycleBlock(
                 state = state.shizukuRootAuthority,
                 label = stringResource(R.string.sett_authority_shizuku_root),
@@ -1158,7 +1226,7 @@ private fun ProviderLifecycleBlock(
     secondaryActionEnabled: Boolean = true,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(label, style = MaterialTheme.typography.titleSmall)
         if (state.selected) {
             Text(
                 stringResource(R.string.ui_currently_selected_channel_8f0a8796),
@@ -1167,8 +1235,10 @@ private fun ProviderLifecycleBlock(
             )
         }
         Text(
-            if (chinese) "用户意图：${if (state.userIntentEnabled) "已启用" else "未启用"} · 平台授权：${grantLabel(state.platformGrant, chinese)}"
-            else "User intent: ${if (state.userIntentEnabled) "enabled" else "disabled"} · Platform grant: ${grantLabel(state.platformGrant, chinese)}",
+            stringResource(
+                if (state.userIntentEnabled) R.string.sett_channel_enabled_grant else R.string.sett_channel_disabled_grant,
+                grantLabel(state.platformGrant, chinese),
+            ),
             style = MaterialTheme.typography.bodySmall,
         )
         Text(
@@ -1183,7 +1253,7 @@ private fun ProviderLifecycleBlock(
             )
         }
         SettingSwitch(
-            if (chinese) "保留此通道的用户意图" else "Keep user intent for this channel",
+            stringResource(R.string.sett_allow_channel_connection),
             state.userIntentEnabled,
             onIntent,
             modifier = Modifier.testTag("settings.authority.${state.authority.lowercase()}.intent"),
@@ -1215,13 +1285,30 @@ private fun ProviderLifecycleBlock(
 }
 
 @Composable
-private fun ActionRow(content: @Composable RowScope.() -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+@OptIn(ExperimentalLayoutApi::class)
+private fun ActionRow(content: @Composable () -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { content() }
+}
+
+@Composable
+private fun SettingsUiState.channelSummary(chinese: Boolean): String {
+    val provider = selectedProvider() ?: return stringResource(R.string.sett_channel_none)
+    return stringResource(
+        R.string.sett_channel_status, authorityLabel(selectedAuthority, chinese),
+        grantLabel(provider.platformGrant, chinese), connectionLabel(provider.connection, chinese),
     )
+}
+
+private fun SettingsUiState.selectedProvider(): AuthorityUiState? = when (selectedAuthority) {
+    "SHIZUKU" -> shizukuAuthority
+    "WIRED_ADB" -> wiredAdbAuthority
+    "ROOT_DIRECT" -> rootDirectAuthority
+    "SHIZUKU_ROOT" -> shizukuRootAuthority
+    else -> null
 }
 
 private fun authorityLabel(value: String, chinese: Boolean): String = when (value.uppercase()) {
@@ -1350,7 +1437,7 @@ private fun RootRecoveryNotice(
 }
 
 @Composable
-private fun SettingSwitch(
+internal fun SettingSwitch(
     label: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,

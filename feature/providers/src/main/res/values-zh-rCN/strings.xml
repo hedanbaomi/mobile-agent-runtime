@@ -37,14 +37,12 @@
     <string name="ui_models_and_capabilities_1b9330b3" formatted="false">模型与能力</string>
     <string name="ui_models_c9b1f445" formatted="false"> 个模型</string>
     <string name="ui_name_dd4dc4c5" formatted="false">名称</string>
-    <string name="ui_no_model_metadata_is_available_62aa07af" formatted="false">暂无模型元数据。</string>
+    <string name="ui_no_model_metadata_is_available_62aa07af" formatted="false">添加模型后即可测试连接和探测能力。</string>
     <string name="ui_no_providers_configured_d8e9b861" formatted="false">尚未配置服务商</string>
     <string name="ui_open_mcp_settings_4c0d5a3a" formatted="false">打开 MCP 设置</string>
-    <string name="ui_operation_role_3b8ad69f" formatted="false">操作/角色</string>
     <string name="ui_output_budget_963a4487" formatted="false">输出预算</string>
     <string name="ui_parameters_json_055688f2" formatted="false">参数 JSON</string>
     <string name="ui_providers_e98de897" formatted="false">服务商</string>
-    <string name="ui_role_chat_embedding_reranker_chat_may_cb832d98" formatted="false">角色：CHAT / EMBEDDING / RERANKER；Chat 可含图片。</string>
     <string name="ui_role_s_4222ab95">角色：%1$s</string>
     <string name="ui_run_probe_505e98f3" formatted="false">运行探测</string>
     <string name="ui_run_provider_probe_0d20bf18" formatted="false">运行服务商探测？</string>
@@ -55,4 +53,13 @@
     <string name="ui_this_check_may_have_incurred_provider_f64a9cb5" formatted="false">本次检查可能产生服务商费用。</string>
     <string name="ui_this_removes_the_model_from_the_05f9aab4" formatted="false">将从服务商配置中删除此模型；不会自动联系服务商。</string>
     <string name="ui_verify_capabilities_after_confirmation_provid_f616849a" formatted="false">能力需确认后探测，可能收费。</string>
+    <string name="provider_add_model">添加模型</string>
+    <string name="provider_model_hint">要用于对话，请填写模型 ID。留空则只保存服务商。</string>
+    <string name="provider_choose_role">请选择当前接口支持的模型角色。</string>
+    <string name="provider_role_chat">对话</string>
+    <string name="provider_role_vision">视觉</string>
+    <string name="provider_role_embedding">向量嵌入</string>
+    <string name="provider_role_reranker">重排</string>
+    <string name="provider_hide_advanced">收起高级设置</string>
+    <string name="provider_show_advanced">高级设置 · 参数、上下文与输出上限</string>
 </resources>

@@ -424,6 +424,9 @@ class RuntimeIntegration(
     override fun conversationWorkspaceBinding(conversationId: String): ConversationWorkspaceBinding? =
         conversationWorkspaceBindingRepository.get(conversationId)
 
+    override fun workspaceIdsForDisplay(conversationIds: Collection<String>): Map<String, String> =
+        conversationWorkspaceBindingRepository.workspaceIdsForDisplay(conversationIds)
+
     override fun bindConversationWorkspace(binding: ConversationWorkspaceBinding): ConversationWorkspaceBinding {
         val previous = conversationWorkspaceBindingRepository.get(binding.sessionId)
         if (previous != null && previous.workspaceId != binding.workspaceId) {

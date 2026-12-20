@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
@@ -28,11 +27,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,13 +43,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,42 +58,36 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalDrawerSheet
@@ -124,6 +110,8 @@ data class ChatSessionUi(
     val agentId: String? = null,
     /** Friendly workspace label only; never a path, URI, or locator. */
     val workspaceLabel: String = "",
+    /** Only a confirmed absent binding can omit repeated visual metadata. */
+    val workspaceUnbound: Boolean = false,
 )
 
 data class ChatMessageUi(
@@ -142,6 +130,8 @@ data class ChatMessageUi(
     /** Images the user uploaded with this message; originals stay in app storage. */
     val attachedImages: Int = 0,
     val trpgToolCard: ChatTrpgToolCardUi? = null,
+    /** Host-recorded identity only. Used for a short label, never to authorize an operation. */
+    val toolName: String? = null,
 )
 
 /** A display projection only. Durable assistant/tool records keep their protocol order. */
@@ -152,47 +142,44 @@ data class ChatTimelineItem(
     val orderedMessages: List<ChatMessageUi> = listOf(message),
 )
 
-fun groupConversationMessages(messages: List<ChatMessageUi>): List<ChatTimelineItem> {
-    val items = mutableListOf<ChatTimelineItem>()
-    var active: ChatTimelineItem? = null
+fun groupConversationMessages(messages: List<ChatMessageUi>): List<ChatTimelineItem> = buildList {
+    // Accumulate a tool loop once. Repeated list + item and string concatenation copied the
+    // entire turn on every continuation, including during incremental token delivery.
+    val parts = mutableListOf<ChatMessageUi>()
     fun flush() {
-        active?.let(items::add)
-        active = null
+        if (parts.isEmpty()) return
+        if (parts.size == 1) {
+            add(ChatTimelineItem(parts.single()))
+        } else {
+            val replies = parts.filter { it.role.equals("assistant", true) }
+            val last = replies.last()
+            val message = if (replies.size == 1) last else replies.first().copy(
+                text = replies.map { it.text }.filter(String::isNotBlank).joinToString("\n\n"),
+                reasoning = replies.map { it.reasoning }.filter(String::isNotBlank).joinToString("\n\n"),
+                reasoningStreaming = last.reasoningStreaming,
+                eventSummary = replies.map { it.eventSummary }.filter(String::isNotBlank).distinct().joinToString("\n"),
+                citationIds = replies.flatMap { it.citationIds }.distinct(),
+                streaming = last.streaming,
+                timeLabel = last.timeLabel,
+            )
+            add(ChatTimelineItem(
+                message, toolEvents = parts.filter { isToolEventRow(it.role) },
+                sourceIds = parts.mapTo(linkedSetOf()) { it.id }, orderedMessages = parts.toList(),
+            ))
+        }
+        parts.clear()
     }
     messages.forEach { next ->
-        when (next.role.lowercase()) {
-            "assistant" -> {
-                val current = active
-                active = if (current == null) ChatTimelineItem(next) else current.copy(
-                    message = current.message.copy(
-                        text = listOf(current.message.text, next.text).filter(String::isNotBlank).joinToString("\n\n"),
-                        reasoning = listOf(current.message.reasoning, next.reasoning).filter(String::isNotBlank).joinToString("\n\n"),
-                        reasoningStreaming = next.reasoningStreaming,
-                        eventSummary = listOf(current.message.eventSummary, next.eventSummary).filter(String::isNotBlank).distinct().joinToString("\n"),
-                        citationIds = (current.message.citationIds + next.citationIds).distinct(),
-                        streaming = next.streaming,
-                        timeLabel = next.timeLabel,
-                    ),
-                    sourceIds = current.sourceIds + next.id,
-                    orderedMessages = current.orderedMessages + next,
-                )
-            }
-            "tool" -> {
-                val current = active
-                if (current == null) items += ChatTimelineItem(next) else active = current.copy(
-                    toolEvents = current.toolEvents + next,
-                    sourceIds = current.sourceIds + next.id,
-                    orderedMessages = current.orderedMessages + next,
-                )
-            }
+        when {
+            next.role.equals("assistant", true) -> parts.add(next)
+            isToolEventRow(next.role) && parts.isNotEmpty() -> parts.add(next)
             else -> {
                 flush()
-                items += ChatTimelineItem(next)
+                add(ChatTimelineItem(next))
             }
         }
     }
     flush()
-    return items
 }
 
 data class ChatCitationUi(
@@ -211,7 +198,8 @@ data class ChatCitationUi(
     val assetId: String? = null,
 )
 
-data class ChatToolApprovalUi(
+/** Every presentation is a separate decision, even if a provider reuses the ID and arguments. */
+class ChatToolApprovalUi(
     val id: String,
     val name: String,
     val summary: String,
@@ -223,6 +211,7 @@ data class ChatToolApprovalUi(
     val authority: String? = null,
     val dangerousMode: String? = null,
     val highRisk: Boolean = false,
+    val phone: PhoneToolApproval? = null,
 )
 
 data class ChatPromptLayerUi(val label: String, val text: String, val editable: Boolean = false)
@@ -296,29 +285,24 @@ fun ChatWorkspaceAccessUi.localizedPermission(zh: Boolean): String = permissionL
     }
 }
 
-fun ChatWorkspaceAccessUi.localizedNotice(zh: Boolean): String = notice.ifBlank {
-    when (threadWorkspaceState) {
-        ChatThreadWorkspaceState.BOUND -> if (zh) "会话工作区已固定；Agent 默认值变化不会改动此会话。"
-            else "The conversation workspace is fixed; changes to the Agent default do not change this conversation."
-        ChatThreadWorkspaceState.UNBOUND_AGENT_DEFAULT_AVAILABLE ->
-            if (zh) "当前会话保持无工作区；Agent 默认工作区只会用于新建会话。"
-            else "This conversation stays unbound; the Agent default workspace applies only to new conversations."
-        ChatThreadWorkspaceState.UNBOUND_NO_AGENT_DEFAULT -> if (agentDefaultUnavailable) {
-            if (zh) "Agent 默认工作区授权已撤销或不可用；系统不会自动恢复。"
-            else "Agent default workspace access was revoked or is unavailable; it is never restored automatically."
-        } else {
-            if (zh) "当前会话未绑定工作区。" else "This conversation has no bound workspace."
-        }
-    }
+@Composable
+private fun ChatWorkspaceAccessUi.localizedNotice(): String = notice.ifBlank {
+    stringResource(when (threadWorkspaceState) {
+        ChatThreadWorkspaceState.BOUND -> R.string.chat_workspace_fixed
+        ChatThreadWorkspaceState.UNBOUND_AGENT_DEFAULT_AVAILABLE -> R.string.chat_workspace_new_only
+        ChatThreadWorkspaceState.UNBOUND_NO_AGENT_DEFAULT -> if (agentDefaultUnavailable)
+            R.string.chat_workspace_revoked else R.string.chat_workspace_none
+    })
 }
 
 /** Resolve every status field at the rendering boundary, preserving real workspace titles. */
-fun ChatWorkspaceAccessUi.localized(zh: Boolean): ChatWorkspaceAccessUi = copy(
-    agentLabel = agentLabel.ifBlank { if (zh) "当前智能体" else "Current Agent" },
+@Composable
+fun ChatWorkspaceAccessUi.localized(zh: Boolean, currentAgentLabel: String): ChatWorkspaceAccessUi = copy(
+    agentLabel = agentLabel.ifBlank { currentAgentLabel },
     workspaceSummary = localizedWorkspaceSummary(zh),
     permissionLabel = localizedPermission(zh),
     systemAccessLabel = systemAccessLabel.ifBlank { if (zh) "未启用系统增强访问" else "System access is not enabled" },
-    notice = localizedNotice(zh),
+    notice = localizedNotice(),
 )
 
 /**
@@ -522,7 +506,7 @@ fun ChatScreen(state: ChatUiState, actions: ChatActions = ChatActions(), modifie
                 onDismiss = { workspaceOpen = false },
                 onOpenAgentSettings = {
                     workspaceOpen = false
-                    actions.onOpenAgentSettings(workspaceTarget)
+                    actions.onOpenAgentSettings(workspaceTarget?.takeIf { id -> state.agents.any { it.id == id } })
                 },
             )
         }
@@ -547,17 +531,21 @@ fun ConversationScreen(
     showGlobalMenu: Boolean = true,
     modifier: Modifier = Modifier,
     input: () -> String = { state.input },
+    headerInShell: Boolean = false,
+    emptyContent: (@Composable () -> Unit)? = null,
+    canCompose: Boolean = true,
 ) {
-    Box(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         ChatConversationContent(
             state = state,
             actions = actions,
             onOpenSidebar = onOpenDrawer,
             onOpenWorkspace = onOpenWorkspace,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxSize(),
             minimalHeader = true,
+            headerInShell = headerInShell,
+            emptyContent = emptyContent,
+            canCompose = canCompose,
             showGlobalMenu = showGlobalMenu,
             input = input,
         )
@@ -567,6 +555,7 @@ fun ConversationScreen(
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun ChatConversationContent(
     state: ChatUiState,
@@ -575,12 +564,22 @@ private fun ChatConversationContent(
     onOpenWorkspace: () -> Unit,
     modifier: Modifier,
     minimalHeader: Boolean = false,
+    headerInShell: Boolean = false,
+    emptyContent: (@Composable () -> Unit)? = null,
+    canCompose: Boolean = true,
     showGlobalMenu: Boolean = true,
     input: () -> String = { state.input },
 ) {
-    Box(modifier) {
-        Column(Modifier.fillMaxSize()) {
-                ChatHeader(
+    Box(modifier, contentAlignment = Alignment.TopCenter) {
+        // Pad the transcript only. A modal scrim must cover the gutters as well as the text.
+        val transcript = if (minimalHeader) Modifier.widthIn(max = 800.dp).fillMaxSize().padding(horizontal = 16.dp)
+            else Modifier.fillMaxSize()
+        Column(if (state.pendingTool == null) transcript else transcript.semantics { invisibleToUser() }) {
+            // Measure the composer (including the IME) before banners. A long status, a
+            // default workspace notice or a recovery action cannot take away the input row.
+            Column(Modifier.weight(1f).fillMaxWidth()) {
+                val shortViewport = shortKeyboardViewport()
+                if (!headerInShell) ChatHeader(
                     state,
                     actions,
                     onOpenSidebar,
@@ -597,28 +596,40 @@ private fun ChatConversationContent(
                         }
                     }
                 }
-                if (state.status.isNotBlank()) StatusLine(state.status, state.statusKind)
+                if (state.status.isNotBlank() && state.status != state.error) {
+                    StatusLine(state.status, state.statusKind, state.pendingTool == null)
+                }
                 if (state.textDegradation) {
-                    Text(if (state.language.equals("zh-CN", true)) "纯文本模式：原始图片不会发送给模型，视觉证据可能不完整。"
+                    Text(if (shortViewport) stringResource(R.string.chat_text_only_short)
+                        else if (state.language.equals("zh-CN", true)) "纯文本模式：原始图片不会发送给模型，视觉证据可能不完整。"
                         else "Text-only mode: original images are not sent to the model; visual evidence may be incomplete.",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier.testTag("conversation.visualDegradation"))
                 }
-                if (!state.streaming && (state.status.contains("压缩失败") || state.status.contains("预算不足") ||
+                if (!shortViewport && !state.streaming && (state.status.contains("压缩失败") || state.status.contains("预算不足") ||
                         hasContextOverflowCode(state.status, state.error, state.messages.lastOrNull()?.eventSummary) ||
                         state.error?.contains("预算不足") == true ||
                         state.messages.lastOrNull()?.eventSummary?.let { it.contains("压缩失败") || it.contains("预算不足") } == true)) {
                     Text(if (state.language.equals("zh-CN", true)) "原始历史保留。可在智能体设置调整配置后新建会话；新会话不会自动复制历史或重做工具。"
                         else "Original history is retained. Adjust the Agent settings and start a new conversation; history and tool actions are not replayed.",
                         style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(onClick = actions.onNewSession, modifier = Modifier.testTag("conversation.contextRecovery.new")) {
+                    OutlinedButton(
+                        onClick = actions.onNewSession,
+                        enabled = state.canRecoverContextToNewSession(),
+                        modifier = Modifier.testTag("conversation.contextRecovery.new"),
+                    ) {
                         Text(if (state.language.equals("zh-CN", true)) "保留历史并新建会话" else "Keep history and start a new conversation")
                     }
                 }
-                val listState = rememberSaveable(state.selectedSessionId, saver = LazyListState.Saver) { LazyListState() }
-                val scrollScope = rememberCoroutineScope()
                 val timeline = remember(state.messages) { groupConversationMessages(state.messages) }
+                // Wait for the first page before creating the saved list. Measure from the newest
+                // row immediately instead of laying out the oldest rows and jumping on the next frame.
+                val listState = if (timeline.isEmpty()) remember(state.selectedSessionId) { LazyListState() }
+                else rememberSaveable(state.selectedSessionId, saver = LazyListState.Saver) {
+                    LazyListState(timeline.lastIndex + if (state.hasMoreMessages) 1 else 0)
+                }
+                val scrollScope = rememberCoroutineScope()
                 val coveredIds = remember(state.compactions) {
                     state.compactions.lastOrNull { it.state == "SUCCEEDED" }?.sourceMessageIds.orEmpty().toSet()
                 }
@@ -642,7 +653,11 @@ private fun ChatConversationContent(
                         val before = listState.layoutInfo
                         val visible = before.visibleItemsInfo.lastOrNull()
                         if (forceJump || visible == null || visible.index < target) {
-                            listState.animateScrollToItem(target)
+                            // Animate a nearby jump, but never compose pages of historical
+                            // answers just to skip past them.
+                            if (forceJump && visible != null && target - visible.index <= 8)
+                                listState.animateScrollToItem(target)
+                            else listState.scrollToItem(target)
                         }
                         val after = listState.layoutInfo
                         val newest = after.visibleItemsInfo.lastOrNull()
@@ -658,11 +673,20 @@ private fun ChatConversationContent(
                 // Only user-initiated scrolling disables following; programmatic follow and
                 // content-driven layout changes must not be mistaken for the user leaving the bottom.
                 LaunchedEffect(listState) {
+                    var readerScrolling = false
                     snapshotFlow { Triple(listState.isScrollInProgress, atBottom, autoScrolling) }.collect { (scrolling, bottom, automatic) ->
-                        if (scrolling && !automatic) {
-                            followLatest = false
-                        } else if (!scrolling && bottom && !automatic) {
-                            followLatest = true
+                        when {
+                            automatic -> readerScrolling = false
+                            scrolling -> {
+                                readerScrolling = true
+                                followLatest = false
+                            }
+                            readerScrolling -> {
+                                // The keyboard going away can also expose the bottom. Only an
+                                // actual scroll ending there should resume automatic following.
+                                readerScrolling = false
+                                if (bottom && listState.layoutInfo.visibleItemsInfo.isNotEmpty()) followLatest = true
+                            }
                         }
                     }
                 }
@@ -677,12 +701,17 @@ private fun ChatConversationContent(
                         state.streaming,
                     )
                 }
-                LaunchedEffect(state.selectedSessionId, followKey) {
-                    if (!state.loading && state.error == null && followLatest && timeline.isNotEmpty()) {
-                        scrollToNewest(forceJump = false)
+                LaunchedEffect(listState, followKey, state.loading, state.hasMoreMessages) {
+                    if (state.loading || timeline.isEmpty()) return@LaunchedEffect
+                    // IME animation, a multiline draft and split-screen resizing all change the
+                    // viewport without producing a new message. Don't pull a reader out of history.
+                    snapshotFlow { listState.layoutInfo.viewportSize }.collect { size ->
+                        if (size.height > 0 && followLatest && !autoScrolling && !listState.isScrollInProgress) {
+                            scrollToNewest(forceJump = false)
+                        }
                     }
                 }
-                ContextCompactionHistory(state.compactions, state.messages, state.language.equals("zh-CN", true)) { id ->
+                if (!shortViewport) ContextCompactionHistory(state.compactions, state.messages, state.language.equals("zh-CN", true)) { id ->
                     val index = timeline.indexOfFirst { id in it.sourceIds }
                     if (index >= 0) {
                         followLatest = false
@@ -695,13 +724,34 @@ private fun ChatConversationContent(
                 }
                 if (state.loading) {
                     CenterState(if (state.language.equals("zh-CN", true)) "正在加载会话…" else "Loading conversations…", true, Modifier.weight(1f))
-                } else if (state.error != null) {
-                    CenterState(state.error, false, Modifier.weight(1f))
                 } else if (state.messages.isEmpty()) {
-                    CenterState(emptyConversationMessage(state, state.language.equals("zh-CN", true)), false, Modifier.weight(1f))
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            state.error?.let { StatusLine(it, "error", state.pendingTool == null) }
+                            if (emptyContent != null) emptyContent()
+                            else if (state.error == null && !state.streaming && !shortViewport) {
+                                Text(
+                                    state.emptyMessage.ifBlank { stringResource(R.string.chat_welcome) },
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.testTag("conversation.welcome"),
+                                )
+                            }
+                        }
+                    }
                 } else {
+                    state.error?.let { StatusLine(it, "error", state.pendingTool == null) }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("conversation.list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().testTag("conversation.list"),
+                            contentPadding = PaddingValues(vertical = if (shortViewport) 2.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             if (state.hasMoreMessages) item(key = "earlier-history") {
                                 TextButton(onClick = {
                                     // Prepending must not be overridden by the follow animation.
@@ -712,69 +762,55 @@ private fun ChatConversationContent(
                                     Text(stringResource(R.string.chat_load_earlier_messages))
                                 }
                             }
-                            items(timeline, key = { it.message.id }) { item ->
-                                item.sourceIds.filter { it in coveredIds }.forEach { sourceId ->
+                            items(timeline, key = { it.message.id }, contentType = { it.message.role }) { row ->
+                                // Keep references stable for visible, unchanged rows as the last reply grows.
+                                val item = remember(row) { row }
+                                if (coveredIds.isNotEmpty()) item.sourceIds.filter { it in coveredIds }.forEach { sourceId ->
                                     Text(if (state.language.equals("zh-CN", true)) "已纳入上下文摘要 · 原文保留" else "Included in a context summary · original retained",
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.testTag("conversation.summarized.$sourceId"))
                                 }
                                 MessageBubble(
-                                    message = item.message,
-                                    orderedMessages = item.orderedMessages,
+                                    item = item,
                                     citations = state.citations,
                                     onCitation = actions.onOpenCitation,
                                     zh = state.language.equals("zh-CN", true),
+                                    shortViewport = shortViewport,
                                     working = item == timeline.lastOrNull() && (state.streaming || state.pendingTool != null),
                                 )
                             }
                         }
                         if (!atBottom) {
-                            TextButton(
+                            androidx.compose.material3.FilledTonalIconButton(
                                 onClick = {
                                     followLatest = true
                                     scrollScope.launch { scrollToNewest(forceJump = true) }
                                 },
-                                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
-                                    .testTag("conversation.scroll.latest"),
+                                modifier = Modifier.align(if (shortViewport) Alignment.BottomEnd else Alignment.BottomCenter)
+                                    .padding(bottom = if (shortViewport) 0.dp else 6.dp)
+                                    .size(48.dp).testTag("conversation.scroll.latest"),
                             ) {
-                                Text(stringResource(R.string.chat_jump_to_latest))
+                                Icon(androidx.compose.ui.res.painterResource(R.drawable.chat_arrow_down),
+                                    contentDescription = stringResource(R.string.chat_jump_to_latest))
                             }
                         }
                     }
                 }
-                Composer(state, actions, input)
-        }
-        state.pendingTool?.let { pending ->
-            // Keep the actual conversation visible behind the blocking sheet.
-            // The full-size scrim intercepts touches on the underlying content.
-            BoxWithConstraints(
-                Modifier.fillMaxSize()
-                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.30f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {}
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                val compactApproval = maxHeight < 360.dp
-                ApprovalCard(
-                    approval = pending,
-                    onChoice = actions.onToolApproval,
-                    zh = state.language.equals("zh-CN", true),
-                    detailMaxHeight = if (compactApproval) 48.dp else 168.dp,
-                    compact = compactApproval,
-                )
             }
+            if (canCompose) Composer(state, actions, input)
         }
+        state.pendingTool?.let { pending -> ToolApprovalSheet(pending, actions.onToolApproval) }
     }
 }
 
 @Composable
 private fun UnboundWorkspaceDefaultCard(state: ChatUiState, actions: ChatActions) {
     if (state.workspaceAccess.threadWorkspaceState != ChatThreadWorkspaceState.UNBOUND_AGENT_DEFAULT_AVAILABLE) return
+    // Once reading or writing, the header and its context sheet carry this information.
+    // Offer the inline shortcut on a roomy, idle empty chat only.
+    if (state.messages.isNotEmpty() || state.streaming || state.selectedSessionArchived || state.loading) return
+    if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 400 || chatKeyboardVisible()) return
     val workspaceId = state.workspaceAccess.agentDefaultWorkspaceId ?: return
-    val zh = state.language.equals("zh-CN", true)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -787,7 +823,7 @@ private fun UnboundWorkspaceDefaultCard(state: ChatUiState, actions: ChatActions
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                state.workspaceAccess.localizedNotice(zh),
+                state.workspaceAccess.localizedNotice(),
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
@@ -795,8 +831,9 @@ private fun UnboundWorkspaceDefaultCard(state: ChatUiState, actions: ChatActions
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            Button(
+            OutlinedButton(
                 onClick = { actions.onNewSessionForWorkspace(workspaceId) },
+                enabled = state.canCreateInCurrentContext(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -833,7 +870,7 @@ private fun ChatHeader(
         return
     }
     val zh = state.language.equals("zh-CN", true)
-    val session = state.sessions.firstOrNull { it.id == state.selectedSessionId }
+    val session = state.selectedSession()
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
@@ -901,143 +938,8 @@ private fun ChatHeader(
     }
 }
 
-/** Compact, conversation-first header used by [ConversationScreen]. */
-@Composable
-@OptIn(ExperimentalMaterial3Api::class)
-fun ConversationTopBar(
-    state: ChatUiState,
-    actions: ChatActions,
-    onOpenDrawer: () -> Unit,
-    onOpenWorkspace: () -> Unit,
-    showGlobalMenu: Boolean = true,
-    modifier: Modifier = Modifier,
-) {
-    val zh = state.language.equals("zh-CN", true)
-    val session = state.sessions.firstOrNull { it.id == state.selectedSessionId }
-    val agent = session?.agentName?.takeIf { it.isNotBlank() }
-        ?: state.agents.firstOrNull { it.id == state.selectedAgentId }?.label
-        ?: if (zh) "未选择智能体" else "No agent selected"
-    val workspace = state.workspaceAccess.localizedWorkspaceSummary(zh)
-    var contextOpen by rememberSaveable { mutableStateOf(false) }
-    var overflowOpen by rememberSaveable { mutableStateOf(false) }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .testTag("conversation.topBar"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (showGlobalMenu) {
-            IconButton(
-                onClick = onOpenDrawer,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("conversation.drawer.open"),
-            ) {
-                Icon(
-                    Icons.Filled.Menu,
-                    contentDescription = if (zh) "打开菜单" else "Open menu",
-                )
-            }
-        }
-        TextButton(
-            onClick = { contextOpen = true },
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("conversation.context"),
-        ) {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    "$agent · $workspace",
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (state.workspaceAccess.systemAccessLabel.isNotBlank()) {
-                    Text(
-                        state.workspaceAccess.systemAccessLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        Box {
-            IconButton(
-                onClick = { overflowOpen = true },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("conversation.more"),
-            ) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = if (zh) "更多选项" else "More options",
-                )
-            }
-            DropdownMenu(
-                expanded = overflowOpen,
-                onDismissRequest = { overflowOpen = false },
-            ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.ui_inspect_request_dd0adbf1)) },
-                    onClick = { overflowOpen = false; actions.onOpenRequestInspector() },
-                    modifier = Modifier.testTag("conversation.requestInspector.open"),
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.ui_new_conversation_9878af0c)) },
-                    onClick = { overflowOpen = false; actions.onNewSession() },
-                    modifier = Modifier.testTag("conversation.new"),
-                )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (state.textDegradation) {
-                                if (zh) "关闭纯文本模式" else "Disable text-only mode"
-                            } else {
-                                if (zh) "启用纯文本模式" else "Enable text-only mode"
-                            },
-                        )
-                    },
-                    onClick = {
-                        overflowOpen = false
-                        actions.onToggleDegradation(!state.textDegradation)
-                    },
-                    modifier = Modifier.testTag("conversation.textMode"),
-                )
-            }
-        }
-    }
-    if (contextOpen) {
-        ConversationContextSheet(
-            state = state,
-            onDismiss = { contextOpen = false },
-            onOpenWorkspace = {
-                contextOpen = false
-                onOpenWorkspace()
-            },
-            onOpenAgentSettings = {
-                contextOpen = false
-                actions.onOpenAgentSettings(state.selectedAgentId)
-            },
-            onNewSession = {
-                contextOpen = false
-                actions.onNewSession()
-            },
-            onNewSessionAtDefault = { workspaceId ->
-                contextOpen = false
-                actions.onNewSessionForWorkspace(workspaceId)
-            },
-        )
-    }
-}
-
 /** Context details are transient UI only; actions remain delegated to the host. */
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
 fun ConversationContextSheet(
     state: ChatUiState,
     onDismiss: () -> Unit,
@@ -1045,12 +947,13 @@ fun ConversationContextSheet(
     onOpenAgentSettings: () -> Unit,
     onNewSession: () -> Unit,
     onNewSessionAtDefault: (String) -> Unit,
+    onSwitchAgent: ((String) -> Unit)? = null,
 ) {
     val zh = state.language.equals("zh-CN", true)
-    val agent = state.agents.firstOrNull { it.id == state.selectedAgentId }?.label
-        ?: if (zh) "未选择智能体" else "No agent selected"
+    val hasLiveAgent = state.liveSelectedAgent() != null
+    val agent = state.selectedAgentLabel() ?: stringResource(R.string.chat_no_agent_selected)
     val workspace = state.workspaceAccess.localizedWorkspaceSummary(zh)
-    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+    ChatDetailsSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -1062,6 +965,27 @@ fun ConversationContextSheet(
             Text(stringResource(R.string.ui_current_context_349f8670), style = MaterialTheme.typography.headlineSmall)
             Text(stringResource(R.string.ui_agent_252fc75c), style = MaterialTheme.typography.labelLarge)
             Text(agent, style = MaterialTheme.typography.bodyLarge)
+            if (state.selectedSessionId != null || state.selectedAgentId != null) {
+                Text(stringResource(if (state.selectedSessionId != null) R.string.chat_context_snapshot
+                    else R.string.chat_new_session_snapshot), style = MaterialTheme.typography.bodySmall)
+            }
+            if (state.modelLabel.isNotBlank()) {
+                Text(stringResource(R.string.ui_model_44c0cd42), style = MaterialTheme.typography.labelLarge)
+                Text(state.modelLabel, style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.testTag("conversation.context.model"))
+            }
+            if (onSwitchAgent != null && !state.streaming && state.agents.any { it.id != state.selectedAgentId }) {
+                var switching by rememberSaveable { mutableStateOf(false) }
+                TextButton(onClick = { switching = !switching }, modifier = Modifier.testTag("conversation.context.switch")) {
+                    Text(stringResource(R.string.chat_switch_agent))
+                }
+                if (switching) state.agents.filterNot { it.id == state.selectedAgentId }.forEach { option ->
+                    TextButton(onClick = { onSwitchAgent(option.id) },
+                        modifier = Modifier.fillMaxWidth().testTag("conversation.context.switch.${option.id}")) {
+                        Text(option.label)
+                    }
+                }
+            }
             Text(stringResource(R.string.ui_workspace_58a2bde1), style = MaterialTheme.typography.labelLarge)
             Text(workspace, style = MaterialTheme.typography.bodyLarge)
             if (state.workspaceAccess.threadWorkspaceState == ChatThreadWorkspaceState.UNBOUND_AGENT_DEFAULT_AVAILABLE &&
@@ -1071,6 +995,7 @@ fun ConversationContextSheet(
                 Text(state.workspaceAccess.agentDefaultWorkspaceLabel, style = MaterialTheme.typography.bodyLarge)
                 Button(
                     onClick = { onNewSessionAtDefault(requireNotNull(state.workspaceAccess.agentDefaultWorkspaceId)) },
+                    enabled = state.canCreateInCurrentContext(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1088,12 +1013,9 @@ fun ConversationContextSheet(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            if (state.modelLabel.isNotBlank()) {
-                Text(stringResource(R.string.ui_model_44c0cd42), style = MaterialTheme.typography.labelLarge)
-                Text(state.modelLabel, style = MaterialTheme.typography.bodyLarge)
-            }
             OutlinedButton(
                 onClick = onOpenWorkspace,
+                enabled = hasLiveAgent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("conversation.context.workspace"),
@@ -1110,6 +1032,7 @@ fun ConversationContextSheet(
             }
             Button(
                 onClick = onNewSession,
+                enabled = state.canCreateInCurrentContext(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("conversation.context.new"),
@@ -1165,16 +1088,6 @@ private fun AgentChooser(state: ChatUiState, onSelect: (String) -> Unit) {
             }
         }
     }
-}
-
-@Composable
-private fun StatusLine(status: String, kind: String) {
-    val color = when (kind.lowercase()) {
-        "failed", "error" -> MaterialTheme.colorScheme.error
-        "waiting" -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Text(status, color = color, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 6.dp))
 }
 
 @Composable
@@ -1246,126 +1159,137 @@ fun secondaryNoticeOf(message: ChatMessageUi): String? =
     message.eventSummary.takeIf { it.isNotBlank() && !message.text.contains(it) }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 private fun MessageBubble(
-    message: ChatMessageUi,
-    orderedMessages: List<ChatMessageUi> = listOf(message),
+    item: ChatTimelineItem,
     citations: List<ChatCitationUi>,
     onCitation: (String) -> Unit,
     zh: Boolean,
     working: Boolean = false,
+    shortViewport: Boolean,
 ) {
+    val message = item.message
+    val orderedMessages = item.orderedMessages
     val user = message.role.equals("user", ignoreCase = true)
     val assistant = message.role.equals("assistant", ignoreCase = true)
-    val replyParts = remember(orderedMessages) { orderedMessages.filter { it.role.equals("assistant", true) } }
-    val presentation = remember(replyParts, message.citationIds, citations) {
-        presentReply(replyParts.map { it.text }, message.citationIds, citations)
-    }
-    val tools = remember(orderedMessages) { orderedMessages.filter { isToolEventRow(it.role) } }
-    var toolsOpen by rememberSaveable(message.id) { mutableStateOf(false) }
-    var copied by remember(presentation.copyText) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    LaunchedEffect(working) { if (working) toolsOpen = false }
+    val tool = isToolEventRow(message.role)
+    val tools = if (tool) orderedMessages else item.toolEvents
+    val presentation = if (assistant) remember(orderedMessages, message.citationIds, citations) {
+        presentReply(orderedMessages.filter { it.role.equals("assistant", true) }.map { it.text },
+            message.citationIds, citations)
+    } else null
+    var toolsOpen by rememberSaveable(message.id, working) { mutableStateOf(false) }
     val aqua = MaterialTheme.colorScheme.background == Color(0xFFF2F9FD)
-    val userInk = if (aqua) Color(0xFF003B52) else MaterialTheme.colorScheme.onPrimary
+    val userInk = if (aqua) Color(0xFF003B52) else MaterialTheme.colorScheme.onSurface
     // Only a tool message becomes a compact event row.  An assistant message keeps
     // its answer bubble even when it carries an event summary: R3 QA P3 showed a
     // retrieval-coverage notice REPLACING the answer text (the row renders
     // `eventSummary.ifBlank { text }`, capped at two lines), so a real reply looked
     // like a bare notice card.
-    val tool = isToolEventRow(message.role)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         if (tool) {
             if (working) ToolEventRow(message = message, zh = zh, modifier = Modifier.fillMaxWidth())
             else ToolDetailsButton(message.id, tools.size, zh) { toolsOpen = true }
         } else {
             val bubbleModifier = Modifier
-                .fillMaxWidth(0.82f)
+                .then(if (user) Modifier.fillMaxWidth(0.86f).wrapContentWidth(Alignment.End) else Modifier.fillMaxWidth())
                 .testTag("conversation.message.${message.id}")
-            val body: @Composable () -> Unit = {
-                Column(Modifier.padding(12.dp)) {
+            // Draw the outgoing shape directly. A clipping layer can reject hits on tall replies.
+            val decorated = if (user) bubbleModifier
+                .background(if (aqua) Color(0xFF66CCFF) else MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(22.dp))
+                .padding(horizontal = 16.dp, vertical = 10.dp) else bubbleModifier
+            Column(decorated) {
+                if (!user && !assistant) {
+                    Text(message.role, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+                if (message.reasoning.isNotBlank()) {
+                    ReasoningDisclosure(
+                        messageId = message.id,
+                        text = message.reasoning,
+                        streaming = message.reasoningStreaming,
+                        zh = zh,
+                    )
+                }
+                if (user && message.attachedImages > 0) Text(
+                    stringResource(R.string.chat_images_attached, message.attachedImages),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = userInk,
+                    modifier = Modifier.padding(top = 4.dp).testTag("conversation.attachedImages.${message.id}"),
+                )
+                var replyIndex = 0
+                orderedMessages.forEach { part ->
+                    val displayedText = if (presentation != null && part.role.equals("assistant", true)) presentation.texts[replyIndex++] else part.text
+                    if (isToolEventRow(part.role)) {
+                        if (working) ToolEventRow(part, zh, Modifier.padding(top = 4.dp))
+                        else TrpgInlineToolCard(part)
+                    }
+                    else if (part.text.isNotBlank()) SelectableMessageText(
+                        role = part.role, text = displayedText, userInk = userInk,
+                        markers = presentation?.markers.orEmpty(), onCitation = onCitation,
+                    )
+                }
+                if (working && !message.streaming && orderedMessages.none { it.text.isNotBlank() || it.reasoning.isNotBlank() || isToolEventRow(it.role) }) {
+                    Text(stringResource(R.string.chat_waiting_for_reply), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (!working && !user && orderedMessages.none { it.text.isNotBlank() || it.reasoning.isNotBlank() || isToolEventRow(it.role) }) {
+                    Text(stringResource(R.string.ui_no_visible_output_yet_check_the_66aa196b),
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("conversation.emptyAnswer.${message.id}"))
+                }
+                // Supplementary disclosure, never a substitute for the answer:
+                // shown only when it adds information the answer text does not
+                // already carry (an error message is already part of the text).
+                val notice = secondaryNoticeOf(message)
+                if (notice != null) {
                     Text(
-                        if (user) { if (zh) "你" else "You" } else message.role,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (message.reasoning.isNotBlank()) {
-                        ReasoningDisclosure(
-                            messageId = message.id,
-                            text = message.reasoning,
-                            streaming = message.reasoningStreaming,
-                            zh = zh,
-                        )
-                    }
-                    if (user && message.attachedImages > 0) Text(
-                        stringResource(R.string.chat_images_attached, message.attachedImages),
+                        notice,
                         style = MaterialTheme.typography.labelSmall,
-                        color = userInk,
-                        modifier = Modifier.padding(top = 4.dp).testTag("conversation.attachedImages.${message.id}"),
+                        color = if (user) userInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp).testTag("conversation.notice.${message.id}"),
                     )
-                    var replyIndex = 0
-                    orderedMessages.forEach { part ->
-                        val displayedText = if (part.role.equals("assistant", true)) presentation.texts[replyIndex++] else part.text
-                        if (isToolEventRow(part.role)) {
-                            if (working) ToolEventRow(part, zh, Modifier.padding(top = 4.dp))
-                            else TrpgInlineToolCard(part)
-                        }
-                        else if (part.text.isNotBlank()) SelectableMessageText(
-                            role = part.role, text = displayedText, userInk = userInk,
-                            markers = presentation.markers, onCitation = onCitation,
-                        )
-                    }
-                    if (!user && orderedMessages.none { it.text.isNotBlank() || it.reasoning.isNotBlank() || isToolEventRow(it.role) }) {
-                        Text(stringResource(R.string.ui_no_visible_output_yet_check_the_66aa196b),
-                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("conversation.emptyAnswer.${message.id}"))
-                    }
-                    // Supplementary disclosure, never a substitute for the answer:
-                    // shown only when it adds information the answer text does not
-                    // already carry (an error message is already part of the text).
-                    val notice = secondaryNoticeOf(message)
-                    if (notice != null) {
-                        Text(
-                            notice,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (user) userInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 6.dp).testTag("conversation.notice.${message.id}"),
-                        )
-                    }
-                    if (message.streaming) Text(stringResource(R.string.ui_streaming_96edaa09), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
-                    if (message.timeLabel.isNotBlank()) Text(message.timeLabel, style = MaterialTheme.typography.labelSmall)
-                    if (!working && tools.isNotEmpty()) ToolDetailsButton(message.id, tools.size, zh) { toolsOpen = true }
-                    if (assistant && !working && presentation.copyText.isNotBlank()) {
-                        TextButton(
-                            onClick = { clipboard.setText(AnnotatedString(presentation.copyText)); copied = true },
-                            modifier = Modifier.testTag("conversation.copy.${message.id}"),
-                        ) {
-                            Text(if (copied) { if (zh) "已复制" else "Copied" }
-                                else { if (zh) "复制回复" else "Copy reply" })
-                        }
-                    }
+                }
+                if (message.streaming) Text(stringResource(R.string.ui_streaming_96edaa09),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                // In a short landscape IME viewport the 48 dp copy row would hide the reply.
+                // Keep text selection and tool details available. Copy returns with the keyboard down.
+                if (!working && (tools.isNotEmpty() || (!shortViewport && !presentation?.copyText.isNullOrBlank()))) {
+                    ReplyActions(tools.size, message.id, zh, presentation?.copyText.orEmpty()) { toolsOpen = true }
                 }
             }
-            val shape = RoundedCornerShape(
-                topStart = 18.dp, topEnd = 18.dp,
-                bottomEnd = if (user) 5.dp else 18.dp,
-                bottomStart = if (user) 18.dp else 5.dp,
-            )
-            val container = if (user && aqua) Color(0xFF66CCFF) else if (user) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-            // A tall message's rounded clipping layer can reject hits on visible
-            // links/buttons after scrolling. Draw the same rounded decoration
-            // without that layer; body padding keeps content inside its corners.
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.Transparent,
-                    contentColor = if (user) userInk else MaterialTheme.colorScheme.onSurface,
-                ),
-                shape = RectangleShape,
-                modifier = bubbleModifier.background(container, shape)
-                    .then(if (user) Modifier else Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)),
-            ) { body() }
         }
     }
     if (toolsOpen && !working) ToolDetailsPage(tools, zh) { toolsOpen = false }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun ReplyActions(toolCount: Int, id: String, zh: Boolean, text: String, onTools: () -> Unit) {
+    if (toolCount == 0) {
+        CopyReplyButton(id, zh, text)
+    } else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (text.isNotBlank()) CopyReplyButton(id, zh, text)
+        ToolDetailsButton(id, toolCount, zh, onTools)
+    }
+}
+
+@Composable
+private fun CopyReplyButton(id: String, zh: Boolean, text: String) {
+    var copied by remember(id, text) { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val copy = { clipboard.setText(AnnotatedString(text)); copied = true }
+    val tag = Modifier.testTag("conversation.copy.$id")
+    if (copied) {
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(2_000); copied = false }
+        TextButton(onClick = copy, modifier = tag) {
+            Text(if (zh) "已复制" else "Copied")
+        }
+    } else {
+        IconButton(onClick = copy, modifier = tag.size(48.dp)) {
+            Icon(androidx.compose.ui.res.painterResource(R.drawable.chat_copy),
+                stringResource(R.string.chat_copy), Modifier.size(19.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -1397,6 +1321,14 @@ private fun ToolDetailsPage(tools: List<ChatMessageUi>, zh: Boolean, onClose: ()
 }
 
 @Composable
+private fun toolLabel(name: String?): String? = when (name) {
+    "device_observe" -> stringResource(R.string.chat_observe_screen)
+    "device_wait_for" -> stringResource(R.string.chat_wait_screen)
+    "device_act" -> stringResource(R.string.chat_act_screen)
+    else -> name?.takeIf(String::isNotBlank)
+}
+
+@Composable
 private fun ToolEventRow(message: ChatMessageUi, zh: Boolean, modifier: Modifier = Modifier) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
     Surface(
@@ -1417,14 +1349,14 @@ private fun ToolEventRow(message: ChatMessageUi, zh: Boolean, modifier: Modifier
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                message.eventSummary.ifBlank { message.text },
+                message.eventSummary.ifBlank { toolLabel(message.toolName) ?: message.text.take(240) },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
-        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) { if (zh) "收起" else "Collapse" } else { if (zh) "查看并复制工具结果" else "View and copy tool result" }) }
+        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("conversation.tool.toggle.${message.id}")) { Text(if (expanded) { if (zh) "收起" else "Collapse" } else { if (zh) "查看并复制工具结果" else "View and copy tool result" }) }
         TrpgInlineToolCard(message, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
         if (expanded) SelectionContainer { Text(message.text, modifier = Modifier.padding(12.dp)) }
         }
@@ -1475,207 +1407,17 @@ private fun ReasoningDisclosure(
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun ApprovalCard(
-    approval: ChatToolApprovalUi,
-    onChoice: (ToolApprovalChoice) -> Unit,
-    zh: Boolean,
-    detailMaxHeight: androidx.compose.ui.unit.Dp,
-    compact: Boolean,
+internal fun PendingImageStrip(
+    images: List<ChatPendingImageUi>,
+    removable: Boolean,
+    onRemove: (String) -> Unit,
+    inline: Boolean = false,
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(if (compact) 12.dp else 20.dp)) {
-            Box(Modifier.align(Alignment.CenterHorizontally).size(width = 38.dp, height = 4.dp)
-                .background(MaterialTheme.colorScheme.outline, CircleShape))
-            Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(R.string.ui_confirmation_required_b2fc4b04),
-                style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                approval.name,
-                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-                maxLines = if (compact) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = detailMaxHeight)
-                    .verticalScroll(rememberScrollState())
-                    .testTag("chat.approval.details"),
-            ) {
-                approval.command?.let {
-                    Text(stringResource(R.string.ui_command_9cfdf51b), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
-                    Text(it)
-                }
-                approval.cwd?.let {
-                    Text(stringResource(R.string.ui_working_directory_a7efee9a), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                    Text(it)
-                }
-                approval.authority?.let {
-                    Text(stringResource(R.string.ui_authority_b04ffce4), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                    Text(it)
-                }
-                approval.dangerousMode?.let {
-                    Text(stringResource(R.string.ui_dangerous_mode_de499d98), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                    Text(it)
-                }
-                if (approval.highRisk) {
-                    Text(stringResource(R.string.ui_high_risk_reconfirmation_required_0a28d24e), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                }
-                Text(approval.summary, Modifier.padding(top = 4.dp))
-                if (approval.externalEffect) {
-                    Text(
-                        stringResource(R.string.ui_this_request_may_leave_the_device_de053073),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                Text(
-                    stringResource(R.string.ui_allows_this_invocation_only_it_does_a84a39e1),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-            if (compact) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("chat.approval.actions"),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onChoice(ToolApprovalChoice.REJECT) },
-                        modifier = Modifier.weight(1f).testTag("chat.approval.reject"),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.ui_reject_52e8be4e), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                    Button(
-                        onClick = { onChoice(ToolApprovalChoice.APPROVE) },
-                        modifier = Modifier.weight(1f).testTag("chat.approval.approve"),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.ui_allow_once_5c4277ed), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                    }
-                }
-            } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("chat.approval.actions"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { onChoice(ToolApprovalChoice.REJECT) },
-                        modifier = Modifier.testTag("chat.approval.reject"),
-                    ) { Text(stringResource(R.string.ui_reject_52e8be4e)) }
-                    Button(
-                        onClick = { onChoice(ToolApprovalChoice.APPROVE) },
-                        modifier = Modifier.testTag("chat.approval.approve"),
-                    ) { Text(stringResource(R.string.ui_allow_once_5c4277ed)) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Composer(state: ChatUiState, actions: ChatActions, input: () -> String) {
-    val text = input()
-    var field by remember(state.selectedSessionId, state.selectedAgentId) { mutableStateOf(TextFieldValue(text)) }
-    val value = if (field.text == text) field else TextFieldValue(text, TextRange(text.length))
-    SideEffect { if (field.text != text) field = value }
-    val zh = state.language.equals("zh-CN", true)
-    val aqua = MaterialTheme.colorScheme.background == Color(0xFFF2F9FD)
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    var submitting by remember { mutableStateOf(false) }
-    fun submit() {
-        if (submitting) return
-        submitting = true
-        try {
-            focusManager.clearFocus(force = true)
-            keyboard?.hide()
-            actions.onSend()
-        } finally {
-            submitting = false
-        }
-    }
-    val editable = state.pendingTool == null && !state.selectedSessionArchived
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-            .padding(top = 8.dp),
-    ) {
-    if (state.pendingImages.isNotEmpty()) PendingImageStrip(state.pendingImages, !state.streaming, actions.onRemovePendingImage)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = {
-                field = it
-                if (it.text != text) actions.onInput(it.text)
-            },
-            enabled = editable && !state.loading,
-            placeholder = { Text(stringResource(R.string.ui_ask_a_follow_up_93697d6f)) },
-            minLines = 1,
-            maxLines = 5,
-            modifier = Modifier
-                .weight(1f)
-                .semantics { contentDescription = if (zh) "消息" else "Message" }
-                .testTag("conversation.composer.input"),
-            shape = RoundedCornerShape(24.dp),
-        )
-        actions.onPickImages?.let { pick ->
-            IconButton(
-                onClick = pick,
-                enabled = editable && !state.loading && !state.streaming && state.pendingImages.size < CHAT_MAX_PENDING_IMAGES,
-                modifier = Modifier.size(48.dp).testTag("conversation.composer.attachImage"),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.chat_add_images))
-            }
-        }
-        Spacer(Modifier.width(8.dp))
-        if (state.streaming) {
-            OutlinedButton(
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    keyboard?.hide()
-                    actions.onCancel()
-                },
-                modifier = Modifier.testTag("conversation.composer.cancel"),
-            ) { Text(stringResource(R.string.ui_cancel_998b9c48)) }
-        } else {
-            Button(
-                onClick = ::submit,
-                enabled = (text.isNotBlank() || state.pendingImages.isNotEmpty()) && editable && !state.loading,
-                shape = CircleShape,
-                colors = if (aqua) ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF66CCFF),
-                    contentColor = Color(0xFF003B52),
-                ) else ButtonDefaults.buttonColors(),
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.size(48.dp).testTag("conversation.composer.send"),
-            ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = if (zh) "发送" else "Send") }
-        }
-    }
-    }
-}
-
-@Composable
-private fun PendingImageStrip(images: List<ChatPendingImageUi>, removable: Boolean, onRemove: (String) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(bottom = 8.dp)
+            .padding(bottom = if (inline) 0.dp else 8.dp)
             .testTag("conversation.composer.pendingImages"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1698,21 +1440,21 @@ private fun PendingImageStrip(images: List<ChatPendingImageUi>, removable: Boole
                         Text(image.mediaType.substringAfter('/').uppercase(), style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                if (removable) Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.8f),
-                    modifier = Modifier.align(Alignment.TopEnd).size(24.dp),
+                if (removable) IconButton(
+                    onClick = { onRemove(image.id) },
+                    modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
+                        .testTag("conversation.composer.removeImage.${image.id}"),
                 ) {
-                    IconButton(
-                        onClick = { onRemove(image.id) },
-                        modifier = Modifier.fillMaxSize().testTag("conversation.composer.removeImage.${image.id}"),
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.chat_remove_pending_image, label),
-                            tint = MaterialTheme.colorScheme.inverseOnSurface,
-                            modifier = Modifier.size(16.dp),
-                        )
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+                        Box(Modifier.size(24.dp).background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.8f), CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.chat_remove_pending_image, label),
+                                tint = MaterialTheme.colorScheme.inverseOnSurface,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1720,15 +1462,6 @@ private fun PendingImageStrip(images: List<ChatPendingImageUi>, removable: Boole
         }
     }
 }
-
-private fun emptyConversationMessage(state: ChatUiState, chinese: Boolean): String =
-    state.emptyMessage.ifBlank {
-        if (state.selectedSessionId != null) {
-            if (chinese) "暂无消息，发送第一条消息。" else "No messages yet. Send the first message."
-        } else {
-            if (chinese) "新建会话以开始。" else "Create a conversation to start."
-        }
-    }
 
 @Composable
 private fun CenterState(label: String, loading: Boolean, modifier: Modifier) {

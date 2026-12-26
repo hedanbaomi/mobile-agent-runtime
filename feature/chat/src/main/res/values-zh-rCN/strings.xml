@@ -155,4 +155,12 @@
     <string name="chat_workspace_new_only">当前对话未绑定工作区。新对话可以使用默认工作区。</string>
     <string name="chat_workspace_revoked">默认工作区授权已撤销或不可用，系统不会自动恢复。</string>
     <string name="chat_workspace_none">当前会话未绑定工作区。</string>
+    <string name="chat_find_title">在对话中查找</string>
+    <string name="chat_find_hint">查找已加载的消息</string>
+    <string name="chat_find_busy">正在查找…</string>
+    <string name="chat_find_none">已加载的消息中没有匹配项</string>
+    <string name="chat_find_count">%1$d / %2$d · 已加载的消息</string>
+    <string name="chat_find_previous">上一条匹配消息</string>
+    <string name="chat_find_next">下一条匹配消息</string>
+    <string name="chat_find_close">关闭查找</string>
 </resources>

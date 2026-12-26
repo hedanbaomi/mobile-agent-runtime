@@ -23,6 +23,7 @@ import runtime.mobileagent.feature.chat.ChatActions
 import runtime.mobileagent.feature.chat.ChatDetailsSheet
 import runtime.mobileagent.feature.chat.ChatUiState
 import runtime.mobileagent.feature.chat.ConversationTopBar
+import runtime.mobileagent.feature.chat.ConversationFindState
 
 /** Draft edits and partial tokens do not change the navigation chrome or trigger a history search. */
 @Composable
@@ -57,6 +58,7 @@ internal fun ConversationChrome(
     state: ChatUiState,
     actions: ChatActions,
     chinese: Boolean,
+    find: ConversationFindState,
     onRoute: (String) -> Unit,
 ) {
     var booksOpen by rememberSaveable(state.selectedSessionId, state.pendingTool == null) { mutableStateOf(false) }
@@ -67,6 +69,7 @@ internal fun ConversationChrome(
         onOpenWorkspace = actions.onOpenWorkspacePicker,
         showGlobalMenu = false,
         shellTitle = appShellTitle(AppRoutes.CHAT, chinese),
+        find = find,
         onOpenWorldBooks = { booksOpen = true },
         onPhoneSettings = { onRoute(AppRoutes.SETTINGS) },
         contextModelLabel = { modelForCurrentContext(container, state) },

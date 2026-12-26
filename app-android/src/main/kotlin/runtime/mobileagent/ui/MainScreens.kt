@@ -72,6 +72,7 @@ import runtime.mobileagent.domain.WorkspaceIntent
 import runtime.mobileagent.domain.WorkspaceTarget
 import runtime.mobileagent.domain.isRootAuthority
 import androidx.compose.ui.res.stringResource
+import runtime.mobileagent.feature.chat.ConversationFindState
 import runtime.mobileagent.feature.agents.WorkspacePickerActions
 import runtime.mobileagent.feature.agents.WorkspacePickerAttachPhaseUi
 import runtime.mobileagent.feature.agents.WorkspacePickerScreen
@@ -304,6 +305,10 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
         }
     }
     val chatPresentation by rememberChatChrome(chatVm.state)
+    val chatFind = remember(route, drawerOpen, pickerState.isOpen, chatPresentation.selectedSessionId,
+        chatPresentation.selectedAgentId, chatPresentation.loading, chatPresentation.pendingTool == null) {
+        ConversationFindState()
+    }
     val drawerChatState = chatPresentation.copy(
         language = if (chinese) "zh-CN" else "en-US",
         drawerDestinations = drawerDestinationUi,
@@ -378,7 +383,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                 ),
                 headerContent = if (route == AppRoutes.CHAT && !pickerState.isOpen && !shellDetailOpen) {
                     {
-                        ConversationChrome(app.container, drawerChatState, drawerActions, chinese) { target ->
+                        ConversationChrome(app.container, drawerChatState, drawerActions, chinese, chatFind) { target ->
                             phoneShortcut = PhoneControlPage.SCREEN.takeIf { target == AppRoutes.SETTINGS }
                             requestRoute(target)
                         }
@@ -426,6 +431,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 chinese,
                                 ::requestRoute,
                                 ::registerEditorState,
+                                find = chatFind,
                                 quickStart = shellVm.quickStartUiState(route, shellDetailOpen, drawerChatState.streaming,
                                     quickStartStep, quickStartCollapsed, quickStartRefreshing),
                                 onSetup = { step ->
@@ -656,6 +662,7 @@ internal fun requestInspectorAvailability(
 @Composable
 private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, onRoute: (String) -> Unit,
     onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
+    find: ConversationFindState,
     quickStart: QuickStartUiState,
     onSetup: (String) -> Unit,
     onCollapseSetup: (Boolean) -> Unit,
@@ -737,6 +744,7 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
         onOpenDrawer = onOpenDrawer,
         showGlobalMenu = false,
         headerInShell = true,
+        find = find,
         canCompose = state.selectedAgentId != null || state.selectedSessionId != null || state.streaming,
         emptyContent = chatLanding(quickStart, state, onSetup, onCollapseSetup, vm::selectAgent),
         onOpenWorkspace = {

@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -96,6 +98,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 
@@ -534,6 +537,8 @@ fun ConversationScreen(
     headerInShell: Boolean = false,
     emptyContent: (@Composable () -> Unit)? = null,
     canCompose: Boolean = true,
+    find: ConversationFindState = remember(state.selectedSessionId, state.selectedAgentId,
+        state.loading, state.pendingTool == null) { ConversationFindState() },
 ) {
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         ChatConversationContent(
@@ -544,6 +549,7 @@ fun ConversationScreen(
             modifier = Modifier.fillMaxSize(),
             minimalHeader = true,
             headerInShell = headerInShell,
+            find = find,
             emptyContent = emptyContent,
             canCompose = canCompose,
             showGlobalMenu = showGlobalMenu,
@@ -563,6 +569,7 @@ private fun ChatConversationContent(
     onOpenSidebar: () -> Unit,
     onOpenWorkspace: () -> Unit,
     modifier: Modifier,
+    find: ConversationFindState? = null,
     minimalHeader: Boolean = false,
     headerInShell: Boolean = false,
     emptyContent: (@Composable () -> Unit)? = null,
@@ -575,18 +582,37 @@ private fun ChatConversationContent(
         val transcript = if (minimalHeader) Modifier.widthIn(max = 800.dp).fillMaxSize().padding(horizontal = 16.dp)
             else Modifier.fillMaxSize()
         Column(if (state.pendingTool == null) transcript else transcript.semantics { invisibleToUser() }) {
+            val activeFind = find?.takeIf { it.activeIn(state) }
+            val finding = activeFind != null
+            val shortViewport = shortTranscriptViewport(finding)
             // Measure the composer (including the IME) before banners. A long status, a
             // default workspace notice or a recovery action cannot take away the input row.
             Column(Modifier.weight(1f).fillMaxWidth()) {
-                val shortViewport = shortKeyboardViewport()
-                if (!headerInShell) ChatHeader(
+                if (!headerInShell && !finding) ChatHeader(
                     state,
                     actions,
                     onOpenSidebar,
                     onOpenWorkspace,
                     minimal = minimalHeader,
+                    find = find,
                     showGlobalMenu = showGlobalMenu,
                 )
+                val timeline = remember(state.messages) { groupConversationMessages(state.messages) }
+                // The optional earlier-history button occupies the first lazy-list item.
+                val rowOffset = if (state.hasMoreMessages) 1 else 0
+                // Wait for the first page before creating the saved list. Measure from the newest
+                // row immediately instead of laying out the oldest rows and jumping on the next frame.
+                val listState = if (timeline.isEmpty()) remember(state.selectedSessionId) { LazyListState() }
+                else rememberSaveable(state.selectedSessionId, saver = LazyListState.Saver) {
+                    LazyListState(timeline.lastIndex + rowOffset)
+                }
+                var followLatest by rememberSaveable(state.selectedSessionId) { mutableStateOf(true) }
+                val hit = if (activeFind != null) key(activeFind, state.selectedSessionId) {
+                    ConversationFindBar(timeline, state.citations, onClose = { activeFind.open = false }) { index ->
+                        followLatest = false
+                        listState.scrollToItem(index + rowOffset)
+                    }
+                } else null
                 UnboundWorkspaceDefaultCard(state, actions)
                 if (state.selectedSessionArchived) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -622,13 +648,6 @@ private fun ChatConversationContent(
                         Text(if (state.language.equals("zh-CN", true)) "保留历史并新建会话" else "Keep history and start a new conversation")
                     }
                 }
-                val timeline = remember(state.messages) { groupConversationMessages(state.messages) }
-                // Wait for the first page before creating the saved list. Measure from the newest
-                // row immediately instead of laying out the oldest rows and jumping on the next frame.
-                val listState = if (timeline.isEmpty()) remember(state.selectedSessionId) { LazyListState() }
-                else rememberSaveable(state.selectedSessionId, saver = LazyListState.Saver) {
-                    LazyListState(timeline.lastIndex + if (state.hasMoreMessages) 1 else 0)
-                }
                 val scrollScope = rememberCoroutineScope()
                 val coveredIds = remember(state.compactions) {
                     state.compactions.lastOrNull { it.state == "SUCCEEDED" }?.sourceMessageIds.orEmpty().toSet()
@@ -643,13 +662,12 @@ private fun ChatConversationContent(
                         last.index >= info.totalItemsCount - 1 && last.offset + last.size <= viewportEnd + 1
                     }
                 }
-                var followLatest by rememberSaveable(state.selectedSessionId) { mutableStateOf(true) }
                 var autoScrolling by remember(listState) { mutableStateOf(false) }
                 suspend fun scrollToNewest(forceJump: Boolean) {
                     if (timeline.isEmpty()) return
                     autoScrolling = true
                     try {
-                        val target = timeline.lastIndex + if (state.hasMoreMessages) 1 else 0
+                        val target = timeline.lastIndex + rowOffset
                         val before = listState.layoutInfo
                         val visible = before.visibleItemsInfo.lastOrNull()
                         if (forceJump || visible == null || visible.index < target) {
@@ -701,23 +719,26 @@ private fun ChatConversationContent(
                         state.streaming,
                     )
                 }
-                LaunchedEffect(listState, followKey, state.loading, state.hasMoreMessages) {
-                    if (state.loading || timeline.isEmpty()) return@LaunchedEffect
+                LaunchedEffect(listState, followKey, state.loading, state.hasMoreMessages, finding) {
+                    if (finding || state.loading || timeline.isEmpty()) return@LaunchedEffect
                     // IME animation, a multiline draft and split-screen resizing all change the
                     // viewport without producing a new message. Don't pull a reader out of history.
                     snapshotFlow { listState.layoutInfo.viewportSize }.collect { size ->
+                        // An inset or editor change may emit during layout. scrollToItem forces
+                        // a remeasure, which must not re-enter that same layout pass.
+                        withFrameNanos { }
                         if (size.height > 0 && followLatest && !autoScrolling && !listState.isScrollInProgress) {
                             scrollToNewest(forceJump = false)
                         }
                     }
                 }
-                if (!shortViewport) ContextCompactionHistory(state.compactions, state.messages, state.language.equals("zh-CN", true)) { id ->
+                if (!shortViewport && !finding) ContextCompactionHistory(state.compactions, state.messages, state.language.equals("zh-CN", true)) { id ->
                     val index = timeline.indexOfFirst { id in it.sourceIds }
                     if (index >= 0) {
                         followLatest = false
                         autoScrolling = true
                         scrollScope.launch {
-                            try { listState.scrollToItem(index + if (state.hasMoreMessages) 1 else 0) }
+                            try { listState.scrollToItem(index + rowOffset) }
                             finally { autoScrolling = false }
                         }
                     }
@@ -765,6 +786,7 @@ private fun ChatConversationContent(
                             items(timeline, key = { it.message.id }, contentType = { it.message.role }) { row ->
                                 // Keep references stable for visible, unchanged rows as the last reply grows.
                                 val item = remember(row) { row }
+                                if (hit?.id == item.message.id) FindExcerpt(hit)
                                 if (coveredIds.isNotEmpty()) item.sourceIds.filter { it in coveredIds }.forEach { sourceId ->
                                     Text(if (state.language.equals("zh-CN", true)) "已纳入上下文摘要 · 原文保留" else "Included in a context summary · original retained",
                                         style = MaterialTheme.typography.labelSmall,
@@ -797,7 +819,11 @@ private fun ChatConversationContent(
                     }
                 }
             }
-            if (canCompose) Composer(state, actions, input)
+            // Keep Stop reachable during a run. In a short IME viewport the find field needs
+            // the room otherwise occupied by a second editor.
+            if (finding && shortViewport && !state.streaming) {
+                Spacer(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)))
+            } else if (canCompose) Composer(state, actions, input)
         }
         state.pendingTool?.let { pending -> ToolApprovalSheet(pending, actions.onToolApproval) }
     }
@@ -856,6 +882,7 @@ private fun ChatHeader(
     actions: ChatActions,
     onOpenSidebar: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    find: ConversationFindState?,
     minimal: Boolean = false,
     showGlobalMenu: Boolean = true,
 ) {
@@ -865,6 +892,7 @@ private fun ChatHeader(
             actions,
             onOpenSidebar,
             onOpenWorkspace,
+            find = find,
             showGlobalMenu = showGlobalMenu,
         )
         return

@@ -155,4 +155,12 @@
     <string name="chat_workspace_new_only">This chat has no workspace. New chats can use the default workspace.</string>
     <string name="chat_workspace_revoked">Default workspace access was revoked or is unavailable. It will not be restored automatically.</string>
     <string name="chat_workspace_none">This conversation has no bound workspace.</string>
+    <string name="chat_find_title">Find in conversation</string>
+    <string name="chat_find_hint">Search loaded messages</string>
+    <string name="chat_find_busy">Searching…</string>
+    <string name="chat_find_none">No matches in loaded messages</string>
+    <string name="chat_find_count">%1$d / %2$d · Loaded messages</string>
+    <string name="chat_find_previous">Previous matching message</string>
+    <string name="chat_find_next">Next matching message</string>
+    <string name="chat_find_close">Close find</string>
 </resources>

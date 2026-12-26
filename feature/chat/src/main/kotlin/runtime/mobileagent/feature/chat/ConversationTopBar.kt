@@ -59,6 +59,7 @@ fun ConversationTopBar(
     onOpenWorldBooks: (() -> Unit)? = null,
     onPhoneSettings: (() -> Unit)? = null,
     contextModelLabel: (@Composable () -> String)? = null,
+    find: ConversationFindState? = null,
 ) {
     val zh = state.language.equals("zh-CN", true)
     val activeSession = state.sessions.firstOrNull { it.id == state.selectedSessionId }
@@ -124,6 +125,12 @@ fun ConversationTopBar(
                 Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.chat_more_options))
             }
             if (interactive) DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                if (find != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_find_title)) },
+                    onClick = { overflowOpen = false; find.open = true },
+                    enabled = !state.loading && state.selectedSessionId != null && !find.open,
+                    modifier = Modifier.testTag("conversation.find.open"),
+                )
                 if (!state.selectedSessionArchived && activeSession != null && SessionAction.RENAME in state.sessionActions) DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_rename)) },
                     onClick = { overflowOpen = false; actions.onSessionAction(activeSession.id, SessionAction.RENAME) },

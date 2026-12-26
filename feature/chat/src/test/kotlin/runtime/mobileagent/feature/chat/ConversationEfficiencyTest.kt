@@ -86,6 +86,15 @@ class ConversationEfficiencyTest {
         assertEquals((0..199).joinToString("\n\n") { "step $it" }, turn.message.reasoning)
     }
 
+    @Test fun indentedHeadingsRespectTheThreeSpaceLimit() {
+        for (spaces in 0..3) {
+            val source = " ".repeat(spaces) + "## 行程"
+            assertEquals(listOf(MarkdownBlock("heading", "行程", 2)), markdownBlocks(source))
+        }
+        val indented = "    ## literal"
+        assertEquals(listOf(MarkdownBlock("text", indented)), markdownBlocks(indented))
+    }
+
     @Test fun headingSpacingDoesNotDoubleCountSeparatorLinesOrChangePlainParagraphs() {
         val source = "第一段\n\n第二段\n\n## 行程\n\n- 上午\n- 下午"
         val blocks = markdownBlocks(source)

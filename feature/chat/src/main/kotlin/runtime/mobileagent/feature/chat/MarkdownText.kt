@@ -32,7 +32,7 @@ internal data class MarkdownBlock(val kind: String, val text: String, val level:
 
 private val codeFence = Regex("(`{3,}|~{3,}).*")
 private val tableRule = Regex("\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)+\\|?")
-private val headingPattern = Regex("^(#{1,6})\\s+(.+)$")
+private val headingPattern = Regex("^ {0,3}(#{1,6})\\s+(.+)$")
 private val bulletLine = Regex("^\\s*[-*+]\\s+.*")
 private val bulletMarker = Regex("^(\\s*)[-*+]\\s+")
 

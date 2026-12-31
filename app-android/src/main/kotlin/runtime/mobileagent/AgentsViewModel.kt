@@ -377,6 +377,7 @@ class AgentsViewModel internal constructor(
     application: Application,
     private val savedStateHandle: SavedStateHandle,
     private val editorWriteDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    private val characterReader: CharacterCardReader = readStoredCharacterCard,
 ) : AndroidViewModel(application) {
     constructor(application: Application, savedStateHandle: SavedStateHandle) :
         this(application, savedStateHandle, Dispatchers.IO)
@@ -484,8 +485,8 @@ class AgentsViewModel internal constructor(
         editorSessionToken += 1L
         pendingWorkspaceDraft = null
         pendingFullDeviceDraft = null
-        val needsCard = characterCardNeedsLoad(app.container.agents, id)
-        val editor = editorFrom(target.profile, app.container.profiles.listModels()).copy(characterCardLoading = needsCard)
+        val cardId = pendingCharacterCardId(app.container.agents, id)
+        val editor = editorFrom(target.profile, app.container.profiles.listModels()).forEditing(editorSessionToken, cardId)
         editorBaseline = editor
         savedStateHandle[EDITOR_ID_KEY] = id
         state.value = state.value.copy(
@@ -497,21 +498,33 @@ class AgentsViewModel internal constructor(
             grantStoreAvailable = grantPort.available,
             grantStoreError = grantPortError,
         )
-        loadCharacterCard(id, editorSessionToken)
+        cardId?.let { loadCharacterCard(it, editorSessionToken) }
     }
 
-    private fun loadCharacterCard(id: String?, token: Long) {
-        loadCharacterCardForEditor(viewModelScope, app.container.agents, id,
+    private fun loadCharacterCard(id: String, token: Long) {
+        loadCharacterCardForEditor(viewModelScope, app.container.agents, id, characterReader,
             current = { token == editorSessionToken }, loaded = { card ->
-                editorBaseline = checkNotNull(editorBaseline).copy(characterCard = card, characterCardLoading = false)
-                state.value = state.value.copy(editor = checkNotNull(state.value.editor).copy(characterCard = card, characterCardLoading = false))
+                editorBaseline = checkNotNull(editorBaseline).copy(characterCard = card, characterCardRead = CharacterCardRead.READY)
+                state.value = state.value.copy(editor = checkNotNull(state.value.editor).copy(characterCard = card, characterCardRead = CharacterCardRead.READY))
             }, failed = {
-                state.value = state.value.copy(error = "角色卡读取失败，请关闭编辑器后重试。")
+                markCardRead(CharacterCardRead.FAILED)
             })
     }
 
+    private fun markCardRead(next: CharacterCardRead) {
+        editorBaseline = checkNotNull(editorBaseline).copy(characterCardRead = next)
+        state.value = state.value.copy(editor = checkNotNull(state.value.editor).copy(characterCardRead = next))
+    }
+
+    internal fun retryCharacterCard() {
+        state.value.editor?.retryableCardId()?.let { id ->
+            markCardRead(CharacterCardRead.LOADING)
+            loadCharacterCard(id, editorSessionToken)
+        }
+    }
+
     fun edit(editor: AgentEditorUi) {
-        if (saving.value) return
+        if (!canEditAgent(saving.value, state.value.editor, editor)) return
         val current = state.value
         state.value = current.copy(
             editor = editor,

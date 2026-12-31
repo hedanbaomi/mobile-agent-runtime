@@ -1106,6 +1106,7 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
         onCharacterImportChange = vm.characterImports::change,
         onConfirmCharacterImport = vm.characterImports::confirm,
         onCancelCharacterImport = vm.characterImports::cancel,
+        onRetryCharacterCard = vm::retryCharacterCard,
         onQuery = vm::query,
         onSelectAgent = { id -> vm.select(id); detailOpen = vm.state.value.selectedAgentId == id },
         onOpenEditor = { id ->

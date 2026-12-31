@@ -253,6 +253,8 @@ data class AgentWorkspaceAccessUi(
     val status: String = "",
 )
 
+enum class CharacterCardRead { READY, LOADING, FAILED }
+
 data class AgentEditorUi(
     val id: String? = null,
     val name: String = "",
@@ -293,11 +295,15 @@ data class AgentEditorUi(
     val workspaceGrantPreset: AgentWorkspaceGrantPresetUi? = null,
     val workspaceAccess: AgentWorkspaceAccessUi = AgentWorkspaceAccessUi(),
     val characterCard: runtime.mobileagent.domain.ImportedCharacterCard? = null,
-    val characterCardLoading: Boolean = false,
+    val characterCardRead: CharacterCardRead = CharacterCardRead.READY,
+    /** In-memory owner of this edit, including repeated edits of the same Agent. */
+    val editSession: Long = 0L,
     /** Unsaved import data; discarded with the editor and never written to SavedStateHandle. */
     val pendingCharacterWorldBook: runtime.mobileagent.domain.worldbook.WorldBookDocument? = null,
     val mode: runtime.mobileagent.domain.AgentMode = runtime.mobileagent.domain.AgentMode.NORMAL,
-)
+) {
+    val characterCardLoading: Boolean get() = characterCardRead == CharacterCardRead.LOADING
+}
 
 data class AgentsUiState(
     val agents: List<AgentCardUi> = emptyList(),
@@ -345,6 +351,7 @@ data class AgentsActions(
     val onCharacterImportChange: (CharacterCardImportUi) -> Unit = {},
     val onConfirmCharacterImport: () -> Unit = {},
     val onCancelCharacterImport: () -> Unit = {},
+    val onRetryCharacterCard: () -> Unit = {},
 )
 
 @Composable
@@ -762,6 +769,7 @@ private fun AgentEditorDialog(
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
 ) {
+    val form = rememberAgentFormSubmission(editor, error, actions.onSave)
     AlertDialog(
         onDismissRequest = actions.onCloseEditor,
         title = { Text(agentEditorTitle(editor, zh)) },
@@ -770,18 +778,18 @@ private fun AgentEditorDialog(
                 editor = editor,
                 actions = actions,
                 zh = zh,
-                error = error,
+                form = form,
                 restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
-                modifier = Modifier.verticalScroll(rememberScrollState()).testTag(AgentTestTags.EDITOR),
+                modifier = Modifier.verticalScroll(form.scroll).testTag(AgentTestTags.EDITOR),
             )
         },
         confirmButton = {
             Button(
-                onClick = actions.onSave,
-                enabled = !workspaceSelectionBusy && !editor.characterCardLoading,
+                onClick = form.submit,
+                enabled = !workspaceSelectionBusy && editor.characterCardRead == CharacterCardRead.READY,
                 modifier = Modifier.testTag(AgentTestTags.SAVE),
             ) {
                 Text(stringResource(R.string.ui_save_ec8e6d58))
@@ -807,18 +815,19 @@ private fun AgentEditorPage(
     workspaceSelectionBusy: Boolean,
     modifier: Modifier,
 ) {
+    val form = rememberAgentFormSubmission(editor, error, actions.onSave)
     Surface(modifier.fillMaxSize().testTag("agents.editor.page")) {
         Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             AgentEditorFields(
                 editor = editor,
                 actions = actions,
                 zh = zh,
-                error = error,
+                form = form,
                 restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).testTag(AgentTestTags.EDITOR),
+                modifier = Modifier.weight(1f).verticalScroll(form.scroll).testTag(AgentTestTags.EDITOR),
             )
             Row(
                 Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -828,8 +837,8 @@ private fun AgentEditorPage(
                     Text(stringResource(R.string.ui_cancel_998b9c48))
                 }
                 Button(
-                    onClick = actions.onSave,
-                    enabled = !workspaceSelectionBusy && !editor.characterCardLoading,
+                    onClick = form.submit,
+                    enabled = !workspaceSelectionBusy && editor.characterCardRead == CharacterCardRead.READY,
                     modifier = Modifier.testTag(AgentTestTags.SAVE),
                 ) {
                     Text(stringResource(R.string.ui_save_ec8e6d58))
@@ -851,20 +860,27 @@ private fun AgentEditorFields(
     editor: AgentEditorUi,
     actions: AgentsActions,
     zh: Boolean,
-    error: String?,
+    form: AgentFormSubmission,
     restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    form.RevealFeedback()
+    val error = form.feedback
     Column(
         modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (editor.id == null) {
-            val hasModel = editor.modelOptions.any { it.isChatOption() }
+        error?.let { Text(it, Modifier.testTag("agents.editor.error"), color = MaterialTheme.colorScheme.error) }
+        if (editor.characterCardRead == CharacterCardRead.FAILED) {
+            TextButton(onClick = actions.onRetryCharacterCard, modifier = Modifier.testTag("agents.card.retry")) {
+                Text(stringResource(R.string.agent_card_retry))
+            }
+        }
+        if (editor.id == null && error == null) {
+            val hasModel = editor.modelOptions.any(AgentModelSlot.CHAT::accepts)
             Text(
                 stringResource(if (hasModel) R.string.agent_setup_basics else R.string.agent_setup_no_models),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -878,7 +894,9 @@ private fun AgentEditorFields(
             label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) },
             modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.NAME),
         )
-        RoleDropdown(if (zh) "对话" else "Chat", editor.chatModelId, editor.modelOptions, "CHAT", zh) { actions.onEditorChange(editor.copy(chatModelId = it)) }
+        AgentModelPicker(AgentModelSlot.CHAT, editor.chatModelId, editor.modelOptions) {
+            actions.onEditorChange(editor.copy(chatModelId = it))
+        }
         AgentEditorModeSection(editor, actions)
         OutlinedTextField(
             editor.prompt,
@@ -912,9 +930,13 @@ private fun AgentEditorFields(
             Text(stringResource(if (moreModels) R.string.agent_less_models else R.string.agent_more_models))
         }
         if (moreModels) {
-            RoleDropdown(if (zh) "视觉（可选）" else "Vision (optional)", editor.visionModelId, editor.modelOptions, "VISION", zh) { actions.onEditorChange(editor.copy(visionModelId = it)) }
-            if (editor.modelOptions.any { it.role.equals("RERANKER", true) }) {
-                RoleDropdown(if (zh) "重排" else "Reranker", editor.rerankerModelId, editor.modelOptions, "RERANKER", zh) { actions.onEditorChange(editor.copy(rerankerModelId = it)) }
+            AgentModelPicker(AgentModelSlot.VISION, editor.visionModelId, editor.modelOptions) {
+                actions.onEditorChange(editor.copy(visionModelId = it))
+            }
+            if (editor.rerankerModelId != null || editor.modelOptions.any(AgentModelSlot.RERANKER::accepts)) {
+                AgentModelPicker(AgentModelSlot.RERANKER, editor.rerankerModelId, editor.modelOptions) {
+                    actions.onEditorChange(editor.copy(rerankerModelId = it))
+                }
             }
             Text(stringResource(R.string.ui_parameters_af94b2b3), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
             val parameterNames = (editor.parameterSchema + editor.parameters.keys).distinct()
@@ -1695,9 +1717,6 @@ private fun SkillBindingDropdown(
     }
 }
 
-// A primary binding must satisfy AgentRepository.requireBindings, even for multimodal endpoints.
-private fun AgentModelOptionUi.isChatOption() = role.equals("CHAT", true)
-
 @Composable
 private fun retrievalLabel(mode: String) = when (mode) {
     "explicit" -> stringResource(R.string.agent_retrieval_explicit)
@@ -1725,42 +1744,6 @@ private fun RetrievalModePicker(editor: AgentEditorUi, actions: AgentsActions) {
                     },
                     modifier = Modifier.testTag("agents.editor.retrieval.$mode"),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoleDropdown(
-    label: String,
-    selectedId: String?,
-    options: List<AgentModelOptionUi>,
-    role: String,
-    zh: Boolean,
-    onSelect: (String?) -> Unit,
-) {
-    var expanded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    val matching = when (role.uppercase()) {
-        "CHAT" -> options.filter { it.isChatOption() }
-        "VISION" -> options.filter { it.role.equals("VISION", true) || "image" in it.capabilities }
-        "RERANKER" -> options.filter { it.role.equals("RERANKER", true) }
-        else -> emptyList()
-    }
-    val selected = options.firstOrNull { it.id == selectedId }
-    Column {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("agents.model.${role.lowercase()}")) {
-            Text("$label: ${selected?.label ?: if (zh) "未配置" else "Not configured"}", modifier = Modifier.fillMaxWidth())
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            if (matching.isEmpty()) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.ui_no_s_models_available_2ccc24d2, (role))) }, onClick = { expanded = false }, enabled = false)
-            } else {
-                matching.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label) },
-                        onClick = { expanded = false; onSelect(option.id) },
-                    )
-                }
             }
         }
     }

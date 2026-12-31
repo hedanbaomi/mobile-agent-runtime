@@ -136,4 +136,18 @@
     <string name="agent_saved">Agent saved. Existing chats keep their settings.</string>
     <string name="agent_workspace_saved">Agent, workspace defaults and permissions saved. New chats will use these defaults. Existing chats keep their settings.</string>
     <string name="agent_prompt_restored">Earlier instructions loaded. Saving creates a new revision and keeps the original.</string>
+    <string name="agent_slot_chat">Chat</string>
+    <string name="agent_slot_vision">Vision (optional)</string>
+    <string name="agent_slot_reranker">Reranker (optional)</string>
+    <string name="agent_slot_value">%1$s: %2$s</string>
+    <string name="agent_clear_model">Clear selection</string>
+    <string name="agent_name_required">Enter an agent name.</string>
+    <string name="agent_chat_required">Choose a chat model.</string>
+    <string name="agent_replace_chat">This chat model is unavailable. Choose another model.</string>
+    <string name="agent_replace_vision">Choose another vision model or clear the selection under More models and parameters.</string>
+    <string name="agent_replace_reranker">Choose another reranker or clear the selection under More models and parameters.</string>
+    <string name="agent_model_filter">Find provider or model</string>
+    <string name="agent_model_no_matches">No matching models.</string>
+    <string name="agent_card_failed">The character card could not be read. Reload it before saving.</string>
+    <string name="agent_card_retry">Reload character card</string>
 </resources>

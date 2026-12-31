@@ -136,4 +136,18 @@
     <string name="agent_saved">已保存智能体。已有对话的配置保持不变。</string>
     <string name="agent_workspace_saved">已保存智能体、默认工作区和授权。新对话使用这些默认值，已有对话的配置保持不变。</string>
     <string name="agent_prompt_restored">已载入历史提示词。保存时会创建新版本，原版本会保留。</string>
+    <string name="agent_slot_chat">对话</string>
+    <string name="agent_slot_vision">视觉（可选）</string>
+    <string name="agent_slot_reranker">重排（可选）</string>
+    <string name="agent_slot_value">%1$s：%2$s</string>
+    <string name="agent_clear_model">取消选择</string>
+    <string name="agent_name_required">请填写智能体名称。</string>
+    <string name="agent_chat_required">请选择对话模型。</string>
+    <string name="agent_replace_chat">当前对话模型已不可用，请重新选择。</string>
+    <string name="agent_replace_vision">视觉模型已不可用。请在「更多模型与参数」中重新选择或取消选择。</string>
+    <string name="agent_replace_reranker">重排模型已不可用。请在「更多模型与参数」中重新选择或取消选择。</string>
+    <string name="agent_model_filter">搜索服务商或模型</string>
+    <string name="agent_model_no_matches">没有匹配的模型。</string>
+    <string name="agent_card_failed">角色卡读取失败。请重新读取后再保存。</string>
+    <string name="agent_card_retry">重新读取角色卡</string>
 </resources>

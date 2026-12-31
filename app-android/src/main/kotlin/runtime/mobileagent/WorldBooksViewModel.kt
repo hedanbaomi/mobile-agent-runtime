@@ -68,20 +68,41 @@ class WorldBooksViewModel(application: Application) : AndroidViewModel(applicati
     fun bookDescription(value: String) = edit { it.copy(description = value) }
     fun bookEnabled(value: Boolean) = edit { it.copy(enabled = value) }
     fun entryField(key: String, value: String) = edit { editor ->
-        editor.copy(entryFields = editor.entryFields.map { if (it.key == key) it.copy(value = value) else it },
-            entries = editor.entries.map { entry -> if (entry.uid != editor.selectedEntryUid) entry else when (key) {
-                "enabled" -> entry.copy(enabled = value.toBooleanStrictOrNull() ?: entry.enabled)
-                "constant" -> entry.copy(constant = value.toBooleanStrictOrNull() ?: entry.constant)
-                else -> entry
-            } })
+        // Text and numeric keystrokes only change the active form. Do not walk or
+        // allocate a new copy of every entry in a large world book for each character.
+        val rows = when (key) {
+            WorldBookEntryKeys.ENABLED, WorldBookEntryKeys.CONSTANT -> editor.entries.map { row ->
+                if (row.uid != editor.selectedEntryUid) row else if (key == WorldBookEntryKeys.ENABLED) {
+                    row.copy(enabled = value.toBooleanStrictOrNull() ?: row.enabled)
+                } else {
+                    row.copy(constant = value.toBooleanStrictOrNull() ?: row.constant)
+                }
+            }
+            else -> editor.entries
+        }
+        editor.copy(
+            entryFields = editor.entryFields.map { if (it.key == key) it.copy(value = value) else it },
+            entries = rows,
+        )
     }
     fun settingField(key: String, value: String) = edit { editor ->
         editor.copy(settingsFields = editor.settingsFields.map { if (it.key == key) it.copy(value = value) else it })
     }
 
     fun selectEntry(uid: String) = localEdit {
-        draft = flushed()
-        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = uid))
+        val document = flushed()
+        if (document.entries.none { it.uid == uid }) return@localEdit
+        draft = document
+        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = uid), error = null)
+        rebuildEditor()
+    }
+
+    /** Validate the current form before applying the requested change to its explicit row. */
+    fun toggleEntry(uid: String, enabled: Boolean) = localEdit {
+        val document = flushed()
+        val target = document.entries.singleOrNull { it.uid == uid } ?: return@localEdit
+        draft = document.copy(entries = document.entries.map { if (it === target) it.copy(enabled = enabled) else it })
+        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = uid, dirty = true), error = null)
         rebuildEditor()
     }
 
@@ -89,24 +110,27 @@ class WorldBooksViewModel(application: Application) : AndroidViewModel(applicati
         val document = flushed()
         val uid = nextUid(document)
         draft = document.copy(entries = document.entries + WorldBookEntry(uid = uid, title = if (chinese) "新条目" else "New entry"))
-        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = uid, dirty = true))
+        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = uid, dirty = true), error = null)
         rebuildEditor()
     }
 
-    fun duplicateEntry() = localEdit {
+    fun duplicateEntry(uid: String) = localEdit {
         val document = flushed()
-        val selected = document.entries.first { it.uid == state.value.editor?.selectedEntryUid }
+        val selected = document.entries.singleOrNull { it.uid == uid } ?: return@localEdit
         val copy = selected.copy(uid = nextUid(document), title = selected.title + if (chinese) " 副本" else " copy", originalKey = null)
         draft = document.copy(entries = document.entries + copy)
-        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = copy.uid, dirty = true))
+        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = copy.uid, dirty = true), error = null)
         rebuildEditor()
     }
 
-    fun deleteEntry() = localEdit {
+    fun deleteEntry(uid: String) = localEdit {
         val document = flushed()
-        val entries = document.entries.filterNot { it.uid == state.value.editor?.selectedEntryUid }
+        val target = document.entries.singleOrNull { it.uid == uid } ?: return@localEdit
+        val entries = document.entries - target
+        val selected = state.value.editor?.selectedEntryUid
+        val next = entries.firstOrNull { it.uid == selected } ?: entries.firstOrNull()
         draft = document.copy(entries = entries)
-        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = entries.firstOrNull()?.uid, dirty = true))
+        state.value = state.value.copy(editor = state.value.editor?.copy(selectedEntryUid = next?.uid, dirty = true), error = null)
         rebuildEditor()
     }
 

@@ -139,8 +139,9 @@ data class WorldBooksActions(
     val onSelectEntry: (String) -> Unit = {},
     val onEntryFieldChange: (String, String) -> Unit = { _, _ -> },
     val onSettingFieldChange: (String, String) -> Unit = { _, _ -> },
-    val onDuplicateEntry: () -> Unit = {},
-    val onDeleteEntry: () -> Unit = {},
+    val onToggleEntry: (String, Boolean) -> Unit = { _, _ -> },
+    val onDuplicateEntry: (String) -> Unit = {},
+    val onDeleteEntry: (String) -> Unit = {},
     val onSave: () -> Unit = {},
     val onCloseEditor: () -> Unit = {},
     val onDuplicateBook: () -> Unit = {},
@@ -245,12 +246,7 @@ object WorldBookTestTags {
     fun exportOption(kind: WorldBookExportKind): String = "worldbooks.export.option." + kind.name.lowercase()
 }
 
-/**
- * Canonical field keys for the per-entry switches. The actions contract carries no
- * dedicated entry-toggle callback, so an entry switch writes back through
- * [WorldBooksActions.onEntryFieldChange] with one of these keys; the host decides how
- * that value reaches the book itself.
- */
+/** Stable keys for the switches inside the selected entry form. */
 object WorldBookEntryKeys {
     const val ENABLED = "enabled"
     const val CONSTANT = "constant"

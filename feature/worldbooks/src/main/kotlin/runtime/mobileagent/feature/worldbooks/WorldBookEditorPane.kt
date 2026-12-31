@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,30 +30,26 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/**
- * Book editor: identity fields, the entry list with add/enable/duplicate/delete, the
- * generic entry field form and the generic book settings form.
- *
- * The actions contract carries no per-entry identifier for duplicate and delete, so a
- * row reports its own selection first ([WorldBooksActions.onSelectEntry]) and then the
- * unit-valued action; the host applies the selection before the follow-up action. The
- * entry enable switch writes back through [WorldBookEntryKeys.ENABLED], because there is
- * no dedicated entry-toggle callback.
- *
- * Closing a dirty draft asks for confirmation, and the system back gesture is routed to
- * the same question instead of discarding silently.
- */
+private enum class EditorJump { TOP, SELECTED_ROW, FIELDS, ERROR_IF_NEEDED }
+
+// The toolbar, status, identity, and entries header precede the entry rows.
+private const val FIRST_ENTRY = 4
+
+/** Row actions identify the target independently of the open draft. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorldBookEditorPane(
@@ -64,9 +61,40 @@ internal fun WorldBookEditorPane(
 ) {
     var confirmClose by remember { mutableStateOf(false) }
     var pendingBookDelete by remember { mutableStateOf(false) }
-    var pendingEntryDelete by remember { mutableStateOf<WorldBookEntryUi?>(null) }
+    var pendingEntryDelete by remember(editor.id, editor.revision) { mutableStateOf<WorldBookEntryUi?>(null) }
     var entryFieldsExpanded by remember(editor.selectedEntryUid) { mutableStateOf(true) }
     var settingsExpanded by remember { mutableStateOf(true) }
+    val list = rememberLazyListState()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var jump by remember(editor.id) { mutableStateOf<EditorJump?>(null) }
+    val selected = remember(editor.entries, editor.selectedEntryUid) { editor.selectedEntry() }
+    val selectedTitle = selected?.let { row ->
+        editor.entryField("title")?.value?.ifBlank { row.uid } ?: row.title
+    }
+
+    fun requestJump(destination: EditorJump) {
+        focus.clearFocus(force = true)
+        keyboard?.hide()
+        jump = destination
+    }
+
+    // Scroll after the host has supplied the new list. Ordinary text edits and toggles
+    // never request a jump or move the user's insertion point.
+    LaunchedEffect(jump) {
+        val index = when (jump) {
+            null -> return@LaunchedEffect
+            EditorJump.TOP -> 0
+            EditorJump.ERROR_IF_NEEDED -> if (error.isNullOrBlank()) null else 1
+            EditorJump.SELECTED_ROW -> FIRST_ENTRY + editor.entries.indexOfFirst { it.uid == editor.selectedEntryUid }
+            EditorJump.FIELDS -> if (error != null || selected == null) 1 else {
+                entryFieldsExpanded = true
+                FIRST_ENTRY + editor.entries.size
+            }
+        }
+        if (index != null) list.scrollToItem(index)
+        jump = null
+    }
 
     val backOwner = LocalOnBackPressedDispatcherOwner.current
     if (backOwner != null) {
@@ -74,6 +102,7 @@ internal fun WorldBookEditorPane(
     }
 
     LazyColumn(
+        state = list,
         modifier = modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp).testTag(WorldBookTestTags.EDITOR),
     ) {
         item(key = "top-bar") {
@@ -88,7 +117,12 @@ internal fun WorldBookEditorPane(
             WorldBooksStatusRow(status = status, error = error, loading = false, actions = actions)
         }
         item(key = "identity") { EditorIdentity(editor, actions) }
-        item(key = "entries-header") { EntriesHeader(editor, actions) }
+        item(key = "entries-header") {
+            EntriesHeader(editor) {
+                requestJump(EditorJump.FIELDS)
+                actions.onAddEntry()
+            }
+        }
         if (editor.entries.isEmpty()) {
             item(key = "entries-empty") {
                 Text(
@@ -98,31 +132,53 @@ internal fun WorldBookEditorPane(
                 )
             }
         }
-        items(editor.entries, key = { it.uid }) { entry ->
+        items(editor.entries, key = { "entry:${it.uid}" }) { entry ->
+            val current = if (entry.uid == editor.selectedEntryUid && selectedTitle != null) {
+                entry.copy(title = selectedTitle)
+            } else entry
             EditorEntryRow(
-                entry = entry,
+                entry = current,
                 selected = entry.uid == editor.selectedEntryUid,
-                actions = actions,
-                onDeleteRequest = { pendingEntryDelete = entry },
+                onToggle = { enabled ->
+                    requestJump(EditorJump.ERROR_IF_NEEDED)
+                    actions.onToggleEntry(entry.uid, enabled)
+                },
+                onDuplicate = {
+                    requestJump(EditorJump.ERROR_IF_NEEDED)
+                    actions.onDuplicateEntry(entry.uid)
+                },
+                onOpen = {
+                    requestJump(EditorJump.FIELDS)
+                    actions.onSelectEntry(entry.uid)
+                },
+                onDeleteRequest = { pendingEntryDelete = current },
             )
         }
         item(key = "entry-fields") {
             EntryFieldsSection(
                 editor = editor,
+                selectedTitle = selectedTitle,
                 expanded = entryFieldsExpanded,
                 onToggle = { entryFieldsExpanded = !entryFieldsExpanded },
-                actions = actions,
+                onJump = ::requestJump,
             )
+        }
+        if (entryFieldsExpanded && selected != null) {
+            worldBookFields("values:${selected.uid}", editor.entryFields, actions.onEntryFieldChange)
         }
         item(key = "settings-fields") {
             SettingsFieldsSection(
                 editor = editor,
                 expanded = settingsExpanded,
                 onToggle = { settingsExpanded = !settingsExpanded },
-                actions = actions,
             )
         }
-        item(key = "tail") { Spacer(Modifier.height(32.dp)) }
+        if (settingsExpanded) worldBookFields("settings", editor.settingsFields, actions.onSettingFieldChange)
+        item(key = "tail") {
+            TextButton(onClick = { requestJump(EditorJump.TOP) }, modifier = Modifier.padding(bottom = 20.dp)) {
+                Text(stringResource(R.string.wb_back_to_top))
+            }
+        }
     }
 
     if (confirmClose) {
@@ -168,7 +224,8 @@ internal fun WorldBookEditorPane(
             cancelTag = WorldBookTestTags.DELETE_CANCEL,
             onConfirm = {
                 pendingEntryDelete = null
-                actions.onDeleteEntry()
+                requestJump(EditorJump.ERROR_IF_NEEDED)
+                actions.onDeleteEntry(entry.uid)
             },
             onDismiss = { pendingEntryDelete = null },
         )
@@ -253,14 +310,14 @@ private fun EditorIdentity(editor: WorldBookEditorUi, actions: WorldBooksActions
 }
 
 @Composable
-private fun EntriesHeader(editor: WorldBookEditorUi, actions: WorldBooksActions) {
+private fun EntriesHeader(editor: WorldBookEditorUi, onAdd: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             stringResource(R.string.wb_editor_entries, editor.entries.size),
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.weight(1f).testTag(WorldBookTestTags.EDITOR_ENTRIES),
         )
-        Button(onClick = actions.onAddEntry, modifier = Modifier.testTag(WorldBookTestTags.ENTRY_ADD)) {
+        Button(onClick = onAdd, modifier = Modifier.testTag(WorldBookTestTags.ENTRY_ADD)) {
             Text(stringResource(R.string.wb_editor_add_entry))
         }
     }
@@ -270,7 +327,9 @@ private fun EntriesHeader(editor: WorldBookEditorUi, actions: WorldBooksActions)
 private fun EditorEntryRow(
     entry: WorldBookEntryUi,
     selected: Boolean,
-    actions: WorldBooksActions,
+    onToggle: (Boolean) -> Unit,
+    onDuplicate: () -> Unit,
+    onOpen: () -> Unit,
     onDeleteRequest: () -> Unit,
 ) {
     Card(
@@ -287,7 +346,7 @@ private fun EditorEntryRow(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(
                     Modifier.weight(1f)
-                        .clickable { actions.onSelectEntry(entry.uid) }
+                        .clickable(onClick = onOpen)
                         .testTag(WorldBookTestTags.entrySelect(entry.uid)),
                 ) {
                     Text(
@@ -313,10 +372,7 @@ private fun EditorEntryRow(
                     Text(stringResource(R.string.wb_entry_enabled), style = MaterialTheme.typography.labelSmall)
                     Switch(
                         checked = entry.enabled,
-                        onCheckedChange = { requested ->
-                            actions.onSelectEntry(entry.uid)
-                            actions.onEntryFieldChange(WorldBookEntryKeys.ENABLED, WorldBookEntryKeys.enabledValue(requested))
-                        },
+                        onCheckedChange = onToggle,
                         modifier = Modifier.testTag(WorldBookTestTags.entryToggle(entry.uid)),
                     )
                 }
@@ -332,19 +388,13 @@ private fun EditorEntryRow(
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
-                    onClick = {
-                        actions.onSelectEntry(entry.uid)
-                        actions.onDuplicateEntry()
-                    },
+                    onClick = onDuplicate,
                     modifier = Modifier.testTag(WorldBookTestTags.entryDuplicate(entry.uid)),
                 ) {
                     Text(stringResource(R.string.wb_duplicate))
                 }
                 TextButton(
-                    onClick = {
-                        actions.onSelectEntry(entry.uid)
-                        onDeleteRequest()
-                    },
+                    onClick = onDeleteRequest,
                     modifier = Modifier.testTag(WorldBookTestTags.entryDelete(entry.uid)),
                 ) {
                     Text(stringResource(R.string.wb_delete))
@@ -354,12 +404,14 @@ private fun EditorEntryRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EntryFieldsSection(
     editor: WorldBookEditorUi,
+    selectedTitle: String?,
     expanded: Boolean,
     onToggle: () -> Unit,
-    actions: WorldBooksActions,
+    onJump: (EditorJump) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp).testTag(WorldBookTestTags.ENTRY_FIELDS)) {
         SectionHeader(
@@ -369,15 +421,18 @@ private fun EntryFieldsSection(
             onToggle = onToggle,
             toggleTag = WorldBookTestTags.ENTRY_FIELDS_TOGGLE,
         )
-        if (expanded) {
-            if (editor.selectedEntry() == null) {
-                Text(
-                    stringResource(R.string.wb_entry_fields_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            } else {
-                WorldBookFieldForm(fields = editor.entryFields, onChange = actions.onEntryFieldChange)
+        if (selectedTitle != null) {
+            Text(
+                selectedTitle,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onJump(EditorJump.SELECTED_ROW) }, modifier = Modifier.testTag("worldbooks.back.entry")) {
+                    Text(stringResource(R.string.wb_back_to_entry))
+                }
+                TextButton(onClick = { onJump(EditorJump.TOP) }, modifier = Modifier.testTag("worldbooks.back.top")) {
+                    Text(stringResource(R.string.wb_back_to_top))
+                }
             }
         }
     }
@@ -388,7 +443,6 @@ private fun SettingsFieldsSection(
     editor: WorldBookEditorUi,
     expanded: Boolean,
     onToggle: () -> Unit,
-    actions: WorldBooksActions,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = 16.dp).testTag(WorldBookTestTags.SETTINGS_FIELDS)) {
         SectionHeader(
@@ -398,9 +452,6 @@ private fun SettingsFieldsSection(
             onToggle = onToggle,
             toggleTag = WorldBookTestTags.SETTINGS_FIELDS_TOGGLE,
         )
-        if (expanded) {
-            WorldBookFieldForm(fields = editor.settingsFields, onChange = actions.onSettingFieldChange)
-        }
     }
 }
 

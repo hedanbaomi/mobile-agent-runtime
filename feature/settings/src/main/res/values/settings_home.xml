@@ -1,0 +1,35 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="sett_find">Search settings</string>
+    <string name="sett_find_clear">Clear</string>
+    <string name="sett_find_empty">No matches. Try model, backup or notifications.</string>
+    <string name="sett_setup">Set up chat</string>
+    <string name="sett_models">Model providers</string>
+    <string name="sett_models_hint">Add an API key and choose a model.</string>
+    <string name="sett_agents">Agents</string>
+    <string name="sett_agents_hint">Choose a model and tools for your Agent.</string>
+    <string name="sett_more">More settings</string>
+    <string name="sett_channel_hint">Connect Shizuku, wired ADB or Root.</string>
+    <string name="sett_screen_hint">Manage screen reading and touch actions.</string>
+    <string name="sett_web_hint">Set a separate API key for web searches.</string>
+    <string name="sett_prompt_hint">Set shared instructions for all Agents.</string>
+    <string name="sett_privacy_hint">Usage statistics, request inspection and logs.</string>
+    <string name="sett_backup_hint">Import, export or restore archived chats.</string>
+    <string name="sett_archive_hint">View or restore a conversation.</string>
+    <string name="sett_features_hint">Knowledge, skills, news and MCP.</string>
+    <string name="sett_about_hint">Check for updates, version and licenses.</string>
+    <string name="find_models">provider model token endpoint base url OpenAI Gemini Google DeepSeek 密钥 模型 服务商</string>
+    <string name="find_agents">agent assistant tools permissions 智能体</string>
+    <string name="find_channel">phone control access permissions command shell pairing USB danger</string>
+    <string name="find_screen">phone accessibility observation screen control tap swipe</string>
+    <string name="find_web">search Brave Tavily Exa DeepSeek search key 联网搜索 密钥</string>
+    <string name="find_prompt">system instructions default prompt 提示词</string>
+    <string name="find_privacy">telemetry analytics logging debug zip crash statistics privacy 日志</string>
+    <string name="find_backup">backup data import export migrate restore zip 备份</string>
+    <string name="find_archive">archive history past conversations chats 归档</string>
+    <string name="find_features">knowledge base skills news announcements tools plugins</string>
+    <string name="find_about">updates version build source license open source GitHub</string>
+    <string name="find_appearance">theme dark light system 66ccff English Chinese notifications alerts 语言 中文</string>
+    <string name="sett_phone_optional">Phone control (optional)</string>
+</resources>

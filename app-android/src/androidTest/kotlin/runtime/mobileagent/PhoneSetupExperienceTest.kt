@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -22,6 +23,52 @@ import runtime.mobileagent.ui.AppLocalizedResources
 
 class PhoneSetupExperienceTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test fun findingKeysSeparatesWebSearchFromModelsAndRemembersTheFilterOnBack() {
+        var providers = 0
+        var agents = 0
+        compose.setContent {
+            AppLocalizedResources("zh-CN") {
+                SettingsScreen(SettingsUiState(), SettingsActions(
+                    onOpenProviders = { providers++ }, onOpenAgents = { agents++ },
+                ))
+            }
+        }
+        compose.onNodeWithTag("settings.agents").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.find").performTextReplacement("  APIkey ")
+        compose.onNodeWithTag("settings.agents").assertDoesNotExist()
+        compose.onNodeWithTag("settings.models").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.open.search").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.web_search.key").assertExists()
+        compose.onNodeWithTag("settings.section.back").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.find").assertTextContains("APIkey", substring = true)
+        compose.onNodeWithTag("settings.phone.channel").assertDoesNotExist()
+        compose.onNodeWithTag("settings.find.clear").performClick()
+        compose.onNodeWithTag("settings.phone.channel").assertExists()
+        compose.runOnIdle {
+            assertEquals(1, providers)
+            assertEquals(1, agents)
+        }
+    }
+
+    @Test fun searchOnlyUsesDirectoryTextAndArchiveOpensDirectly() {
+        var opened = 0
+        compose.setContent {
+            AppLocalizedResources("en-US") {
+                SettingsScreen(SettingsUiState(language = "en-US", globalRootPrompt = "unlisted phrase"),
+                    SettingsActions(onOpenArchivedConversations = { opened++ }))
+            }
+        }
+        val find = compose.onNodeWithTag("settings.find")
+        find.performTextReplacement("unlisted phrase")
+        compose.onNodeWithTag("settings.find.empty").assertExists()
+        find.performTextReplacement("dark")
+        compose.onNodeWithTag("settings.appearance").assertExists()
+        find.performTextReplacement("ARCHIVE")
+        compose.runOnIdle { assertEquals(0, opened) }
+        compose.onNodeWithTag("settings.archive").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
 
     @Test fun phoneShortcutsOpenOnlyTheirPageAndNeverRequestAccess() {
         var requests = 0

@@ -300,6 +300,8 @@ fun SettingsScreen(
         PhoneControlPage.CHANNEL -> SettingsSection.CHANNEL
         null -> page
     }
+    // Keep a filter while visiting a section, but never persist typed text to saved state.
+    var find by remember { mutableStateOf("") }
     val homeScroll = rememberScrollState()
     val scroll = if (section == null) homeScroll else androidx.compose.runtime.key(section) { rememberScrollState() }
     val apiKey = drafts.key(state.webSearchProviderId)
@@ -369,11 +371,11 @@ fun SettingsScreen(
             }
         }
         when (section) {
-            null -> {
-                PhoneControlOverview(state, state.channelSummary(zh)) { page = it }
-                AppearanceSettings(state, actions, zh, notificationSettings)
-                SettingsDirectory(onSelect = { page = it }, onAbout = actions.onOpenAbout)
-            }
+            null -> SettingsHome(
+                actions, find, { find = it }, { page = it },
+                phone = { PhoneControlOverview(state, state.channelSummary(zh)) { page = it } },
+                appearance = { AppearanceSettings(state, actions, zh, notificationSettings) },
+            )
             SettingsSection.CHANNEL -> AuthoritySettingsCard(state, actions, zh, Modifier)
             SettingsSection.SCREEN -> ScreenObservationCard(state, actions, state.channelSummary(zh)) {
                 if (phoneShortcut != null) {
@@ -401,9 +403,9 @@ private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions,
     notificationSettings: (@Composable () -> Unit)?) {
     var languageMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
+    DirectoryHeading(R.string.sett_appearance_language)
     Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.sett_appearance_language), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val systemLabel = if (zh) "跟随系统" else "System"
             val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
             val preference = state.languagePreference ?: state.language

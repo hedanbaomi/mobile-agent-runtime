@@ -169,6 +169,79 @@ class ProvidersTypedUiTest {
     }
 
     @Test
+    fun existingModelsKeepTheAddActionAndUseReadableRoleAndCapabilityLabels() {
+        val ui = state(ProviderProbeUiState()).copy(
+            language = "zh-CN", models = listOf(
+                ProviderModelUi("existing", "first", capabilities = setOf("stream", "tools", "custom")),
+            ),
+        )
+        var editing: String? = null
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(ui.language) {
+                MaterialTheme {
+                    Box(Modifier.width(320.dp).height(640.dp)) {
+                        ProvidersScreen(ui, ProvidersActions(
+                            onOpenEditor = { editing = it },
+                            onProbe = { error("Unexpected probe") },
+                            onTestConnection = { error("Unexpected test") },
+                            onSave = { error("Unexpected save") },
+                        ))
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("角色：对话").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("已选能力：custom、流式输出、工具调用").assertExists()
+        compose.onNodeWithTag("provider.addModel").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("provider", editing) }
+    }
+
+    @Test
+    fun failedCheckShowsLocalAdviceAndOnlyOpensTheCheckedModelOnRequest() {
+        val failed = ProviderProbeUiState(
+            phase = ProbePhase.FAILURE, operation = ProbeOperation.CONNECTION,
+            providerId = "provider", modelId = "second",
+            connection = ConnectionCheckUi(
+                success = false, error = runtime.mobileagent.provider.ProviderConnectionErrorCode.AUTH_FAILED,
+                httpStatus = 401,
+            ),
+        )
+        val ui = mutableStateOf(state(failed).copy(
+            models = listOf(ProviderModelUi("first", "one"), ProviderModelUi("second", "two")),
+            language = "en-US",
+        ))
+        val events = mutableListOf<String>()
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(ui.value.language) {
+                MaterialTheme {
+                    ProvidersScreen(ui.value, ProvidersActions(
+                        onCloseProbe = { events += "close" },
+                        onEditModel = { events += "edit-$it" },
+                        onTestConnection = { error("Unexpected test") },
+                        onProbe = { error("Unexpected probe") },
+                    ))
+                }
+            }
+        }
+        val help = compose.onNodeWithTag("provider.check.help")
+        help.performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Paste just the key", substring = true).assertExists()
+        compose.runOnIdle {
+            assertTrue(events.isEmpty())
+            ui.value = ui.value.copy(language = "zh-CN")
+        }
+        compose.onNodeWithText("只粘贴密钥本身", substring = true).assertExists()
+        compose.onNodeWithTag("provider.check.edit").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("close", "edit-second"), events)
+            ui.value = ui.value.copy(models = emptyList())
+        }
+        compose.onNodeWithTag("provider.check.edit").assertDoesNotExist()
+        compose.runOnIdle { ui.value = ui.value.copy(probe = failed.copy(phase = ProbePhase.SUCCESS)) }
+        help.assertDoesNotExist()
+    }
+
+    @Test
     fun providerActionsFitNarrowScreenAndLongModelIdDoesNotOverflow() {
         compose.setContent {
             MaterialTheme {

@@ -445,7 +445,7 @@ fun ProvidersScreen(
         }
     }
     if (state.editorOpen) ProviderEditorDialog(state, actions, zh)
-    if (state.probe.phase != ProbePhase.IDLE) ProbeDialog(state.probe, actions.onCloseProbe, zh)
+    if (state.probe.phase != ProbePhase.IDLE) ProbeDialog(state, actions, zh)
     if (connectionRequested) {
         ProviderAlertDialog(
             onDismissRequest = { connectionRequested = false },
@@ -566,9 +566,9 @@ private fun ProviderCard(provider: ProviderCardUi, selected: Boolean, zh: Boolea
                         fontWeight = FontWeight.SemiBold, color = statusColor)
                 }
             }
-            Text("${provider.apiFormat} · ${provider.baseUrl}", style = MaterialTheme.typography.labelSmall,
+            Text("${protocolLabel(provider.apiFormat)} · ${provider.baseUrl}", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp))
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
                 Text(provider.modelCount.toString(), fontSize = 19.sp, fontWeight = FontWeight.Bold,
@@ -687,7 +687,20 @@ private fun ProviderDetail(
             }
         }
     }
-    Text(stringResource(R.string.ui_models_and_capabilities_1b9330b3), style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            stringResource(R.string.ui_models_and_capabilities_1b9330b3),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        if (state.models.isNotEmpty()) {
+            TextButton(
+                onClick = { actions.onOpenEditor(provider.id) },
+                enabled = !state.loading,
+                modifier = Modifier.testTag("provider.addModel"),
+            ) { Text(stringResource(R.string.provider_add_model)) }
+        }
+    }
     if (state.models.isEmpty()) Text(stringResource(R.string.ui_no_model_metadata_is_available_62aa07af), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
     state.models.forEach { model ->
         var modelMenuOpen by remember(model.id) { mutableStateOf(false) }
@@ -728,13 +741,7 @@ private fun ProviderDetail(
                         }
                     }
                 }
-                Text(stringResource(R.string.ui_role_s_4222ab95, (model.role)), style = MaterialTheme.typography.bodySmall)
-                val capabilityLabel = if (model.capabilities.isEmpty()) {
-                    if (zh) "能力不可用" else "Capabilities unavailable"
-                } else {
-                    if (zh) "能力：${model.capabilities.sorted().joinToString()}" else "Capabilities: ${model.capabilities.sorted().joinToString()}"
-                }
-                Text(capabilityLabel, style = MaterialTheme.typography.bodySmall)
+                ModelDescription(model, zh)
                 // The effective/unknown/stale state comes from the same target match the
                 // runtime applies; the raw legacy number is never shown as if it were in force.
                 Text(
@@ -1050,7 +1057,9 @@ private fun CheckRow(label: String, checked: Boolean, onChecked: (Boolean) -> Un
 }
 
 @Composable
-private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Boolean) {
+private fun ProbeDialog(state: ProvidersUiState, actions: ProvidersActions, zh: Boolean) {
+    val probe = state.probe
+    val onClose = actions.onCloseProbe
     ProviderAlertDialog(
         onDismissRequest = { if (probe.phase != ProbePhase.RUNNING) onClose() },
         title = {
@@ -1108,6 +1117,7 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
+                ProbeNextStep(state, actions)
                 probe.lastChecked?.takeIf { it.isNotBlank() }?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -1155,6 +1165,36 @@ private fun connectionErrorLabel(error: ProviderConnectionErrorCode?, zh: Boolea
     ProviderConnectionErrorCode.CONFIG_INVALID -> if (zh) "配置无效" else "Invalid configuration"
     ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE -> if (zh) "凭据不可用" else "Credential unavailable"
     ProviderConnectionErrorCode.UNKNOWN, null -> if (zh) "未知错误" else "Unknown error"
+}
+
+private fun protocolLabel(format: String): String = when (format.uppercase()) {
+    "OPENAI_COMPATIBLE" -> "Chat Completions"
+    "OPENAI_RESPONSES" -> "Responses"
+    "GOOGLE_AI_STUDIO" -> "Google AI Studio"
+    "GOOGLE_VERTEX_EXPRESS" -> "Vertex AI Express"
+    else -> format
+}
+
+@Composable
+private fun ModelDescription(model: ProviderModelUi, zh: Boolean) {
+    val role = ModelRole.entries.firstOrNull { it.name == model.role }
+    Text(
+        stringResource(R.string.ui_role_s_4222ab95, role?.let { roleLabel(it) } ?: model.role),
+        style = MaterialTheme.typography.bodySmall,
+    )
+    val features = model.capabilities.sorted().joinToString(if (zh) "、" else ", ") { name ->
+        when (name) {
+            "image" -> capabilityLabel(CapabilityCheck.IMAGE, zh)
+            "stream" -> capabilityLabel(CapabilityCheck.STREAM, zh)
+            "tools" -> capabilityLabel(CapabilityCheck.TOOLS, zh)
+            else -> name
+        }
+    }
+    if (features.isNotEmpty()) {
+        Text(stringResource(R.string.provider_selected_features, features), style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text(stringResource(R.string.provider_no_features), style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 private fun providerApiFormatLabel(format: String, zh: Boolean): String = when (format.uppercase()) {

@@ -78,6 +78,10 @@ cd -- "$(dirname -- "$0")/.."
 groups_py=python3
 command -v python3 >/dev/null 2>&1 || groups_py=python
 groups=$("$groups_py" tools/verify_test_selection.py --suite "$suite" --groups | tr -d '\r')
+if [[ ! $groups =~ [^[:space:]] ]]; then
+  echo "run-device-suite: no test groups selected for $suite" >&2
+  exit 2
+fi
 evidence_root=app-android/build/reports/device-evidence
 if [[ -d $evidence_root ]]; then
   previous=$(mktemp -d app-android/build/reports/previous-device-evidence.XXXXXX)
@@ -602,7 +606,9 @@ PY
 fi
 
 group=0
-while IFS= read -r classes; do
+# adb shell and Gradle may read stdin. Keep the remaining class filters on
+# a separate descriptor so a successful child cannot consume the next group.
+while IFS= read -r classes <&3; do
   [[ -n $classes ]] || continue
   group=$((group + 1))
   destination="$evidence/$suite-$variant-$group"
@@ -937,4 +943,4 @@ PY
   fi
   printf '{"classes":"%s","variant":"%s","exitCode":%d,"producedResults":%s}\n' "$classes" "$variant" "$status" "$produced" > "$destination/invocation.json"
   [[ $status == 0 ]] || exit "$status"
-done <<< "$groups"
+done 3<<< "$groups" </dev/null

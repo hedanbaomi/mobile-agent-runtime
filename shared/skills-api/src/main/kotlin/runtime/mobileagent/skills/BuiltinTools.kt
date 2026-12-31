@@ -362,8 +362,8 @@ object BuiltinTools {
     )
     val calculator = ToolSpec(
         name = "calculator",
-        description = "Evaluate a numeric expression",
-        parametersJson = """{"type":"object","additionalProperties":false,"required":["expression"],"properties":{"expression":{"type":"string","minLength":1}}}""",
+        description = "Evaluate decimal arithmetic with +, -, *, / and parentheses. Full-width digits, × and ÷ are accepted. A postfix % divides the preceding number or group by 100. Use 200*(1+10%) for a 10% increase. Results use floating point.",
+        parametersJson = """{"type":"object","additionalProperties":false,"required":["expression"],"properties":{"expression":{"type":"string","minLength":1,"maxLength":${Calculator.MAX_EXPRESSION_CHARS}}}}""",
         capability = "",
         sideEffect = false,
     )
@@ -393,65 +393,6 @@ object BuiltinTools {
 
     val all = listOf(knowledgeSearch, readDocument, calculator, randomNumber, diceRoll, httpRequest)
     val byName = all.associateBy { it.name }
-}
-
-object Calculator {
-    fun eval(expression: String): Double {
-        val compact = expression.replace(" ", "")
-        require(compact.matches(Regex("[0-9.+\\-*/()]+"))) { "Expression is not a numeric formula" }
-        return Parser(compact).parse()
-    }
-
-    private class Parser(private val text: String) {
-        private var i = 0
-        fun parse(): Double {
-            val value = expr()
-            require(i >= text.length) { "Unexpected input" }
-            return value
-        }
-
-        private fun expr(): Double {
-            var v = term()
-            while (i < text.length && (text[i] == '+' || text[i] == '-')) {
-                val op = text[i++]
-                val r = term()
-                v = if (op == '+') v + r else v - r
-            }
-            return v
-        }
-
-        private fun term(): Double {
-            var v = unary()
-            while (i < text.length && (text[i] == '*' || text[i] == '/')) {
-                val op = text[i++]
-                val r = unary()
-                v = if (op == '*') v * r else v / r
-            }
-            return v
-        }
-
-        private fun unary(): Double {
-            if (i < text.length && text[i] == '-') {
-                i++
-                return -unary()
-            }
-            return primary()
-        }
-
-        private fun primary(): Double {
-            if (i < text.length && text[i] == '(') {
-                i++
-                val v = expr()
-                require(i < text.length && text[i] == ')') { "Missing )" }
-                i++
-                return v
-            }
-            val start = i
-            while (i < text.length && (text[i].isDigit() || text[i] == '.')) i++
-            require(i > start) { "Expected number" }
-            return text.substring(start, i).toDouble()
-        }
-    }
 }
 
 fun toolSpecsAsMaps(): List<Map<String, String>> = BuiltinTools.all.map {

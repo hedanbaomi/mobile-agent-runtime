@@ -1,0 +1,21 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="trpg_new_current">Current</string>
+    <string name="trpg_new_max">Max (optional)</string>
+    <string name="trpg_new_name">New stat</string>
+    <string name="trpg_new_plus">Add to draft</string>
+    <string name="trpg_new_save">Add &amp; save</string>
+    <string name="trpg_new_clear">Clear this row</string>
+    <string name="trpg_new_missing">Enter a stat name or clear the row.</string>
+    <string name="trpg_new_duplicate">That name is already in use. Choose a different name.</string>
+    <string name="trpg_new_invalid_current">Enter a whole number from −1,000,000 to 1,000,000 for the current value.</string>
+    <string name="trpg_new_invalid_max">Leave the maximum blank or enter a whole number from 0 to 1,000,000.</string>
+    <string name="trpg_new_full">You can keep up to 32 stats. Remove a stat or clear the new row.</string>
+    <string name="trpg_new_failure">Check the stat and the size of the sheet. Your edits are still here.</string>
+    <string name="trpg_refresh_retry">Could not refresh stats. Retry</string>
+    <string name="trpg_stat_edit">%1$s, %2$s. Edit value or adjustment</string>
+    <string name="trpg_stat_decrease">Decrease %1$s by one</string>
+    <string name="trpg_stat_increase">Increase %1$s by one</string>
+    <string name="trpg_stat_remove">Remove %1$s from draft</string>
+</resources>

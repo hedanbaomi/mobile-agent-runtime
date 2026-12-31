@@ -23,7 +23,7 @@ internal data class TrpgSessionUiCallbacks(
 internal suspend fun mutateTrpgUi(
     container: AppContainer, conversationId: String, chinese: Boolean, ui: TrpgSessionUiCallbacks,
     onCommitted: () -> Unit = {}, action: () -> TrpgSession,
-): TrpgSession {
+): TrpgSession = withContext(Dispatchers.Main.immediate) {
     ui.saving(true)
     ui.error(null)
     try {
@@ -33,7 +33,7 @@ internal suspend fun mutateTrpgUi(
         val view = try { withContext(Dispatchers.IO) { container.trpg.journalView(conversationId) } }
             catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
         if (view != null) ui.view(view)
-        return updated
+        updated
     } catch (cancel: CancellationException) { throw cancel
     } catch (failure: Exception) {
         val latest = try { withContext(Dispatchers.IO) { container.trpg.journalView(conversationId) } }

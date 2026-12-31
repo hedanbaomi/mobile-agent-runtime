@@ -91,7 +91,7 @@ internal fun TrpgChatBar(
     onInsertDraft: (String) -> Unit,
 ) {
     if (conversationId == null) return
-    var session by remember(conversationId) { mutableStateOf<TrpgSession?>(null) }
+    val display = remember(conversationId) { TrpgSessionDisplay(conversationId) }
     // A display preference, not campaign state. IME suppression must not overwrite it.
     var preferExpanded by remember(container.uiPreferences) {
         mutableStateOf(container.uiPreferences.getBoolean(TRPG_HUD_EXPANDED, false))
@@ -120,7 +120,7 @@ internal fun TrpgChatBar(
     var hasEarlierEvents by remember(conversationId) { mutableStateOf(false) }
     var pendingRoll by remember(conversationId) { mutableStateOf<TrpgManualRollEntry?>(null) }
     var pendingEdit by remember(conversationId) { mutableStateOf<Triple<Long, TrpgState, String>?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val writable = !streaming && !archived
     val context = LocalContext.current
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -139,8 +139,7 @@ internal fun TrpgChatBar(
         }
     }
 
-    fun applyView(view: TrpgJournalView) {
-        session = view.session
+    fun showJournal(view: TrpgJournalView) {
         events = view.events
         latestTurn = view.latestTurn
         undoableId = view.undoableEventId
@@ -151,22 +150,23 @@ internal fun TrpgChatBar(
             .map { TrpgManualRollEntry(it.title, it.detail, id = it.id) }
     }
 
-    LaunchedEffect(conversationId, streaming, refreshTick, journalOpen, campaignOpen, partyOpen, storyOpen, checkpointsOpen, atlasOpen, mediaOpen) {
-        try {
-            val loaded = withContext(Dispatchers.IO) { loadTrpgSessionIfEligible(container, conversationId) }
-            if (loaded == null) session = null else applyView(withContext(Dispatchers.IO) { container.trpg.journalView(conversationId) })
-            if (loaded != null && (campaignOpen || storyOpen || mediaOpen)) recentMessages = withContext(Dispatchers.IO) {
-                container.conversations.messagePage(conversationId, limit = 20).messages.map(::trpgMessageForDisplay)
-            }
-            if (loaded != null && checkpointsOpen) checkpoints = withContext(Dispatchers.IO) { container.trpgCheckpoints.list(conversationId) }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            session = null
+    fun applyView(view: TrpgJournalView) {
+        if (display.publish(view.session)) showJournal(view)
+    }
+
+    LaunchedEffect(conversationId, streaming, refreshTick, display.retryTick, journalOpen, campaignOpen, partyOpen,
+        storyOpen, checkpointsOpen, atlasOpen, mediaOpen) {
+        val messages = campaignOpen || storyOpen || mediaOpen
+        val points = checkpointsOpen
+        display.refresh({ loadTrpgChatContent(container, conversationId, messages, points) }) { content ->
+            showJournal(content.view)
+            content.messages?.let { recentMessages = it }
+            content.checkpoints?.let { checkpoints = it }
         }
     }
 
-    val activeSession = session ?: return
+    if (display.refreshFailed && (!sheetOpen || display.session == null)) TrpgRefreshRetry(chinese, display::retry)
+    val activeSession = display.session ?: return
     val state = activeSession.state
     val focusActor = state.campaign.party.actors.singleOrNull { it.id == state.campaign.preferences.focusActorId &&
         (it.visibility == TrpgVisibility.PLAYER || state.campaign.preferences.viewRole == TrpgViewRole.GAME_MASTER) }
@@ -174,7 +174,7 @@ internal fun TrpgChatBar(
         playerName = focusActor.name, characterSheet = focusActor.description, resources = focusActor.resources,
     ))
 
-    val mutationUi = TrpgSessionUiCallbacks({ session = it }, ::applyView, { conflictMsg = it }, { saving = it })
+    val mutationUi = TrpgSessionUiCallbacks({ display.publish(it) }, ::applyView, { conflictMsg = it }, { saving = it })
 
     fun persistState(expectedRevision: Long, nextState: TrpgState, closeSheetOnSuccess: Boolean) {
         if (!writable || saving) return
@@ -271,19 +271,21 @@ internal fun TrpgChatBar(
             checkNotNull(created)
         },
         onBranch = { checkpointId, title, newId ->
-            check(!streaming && !saving)
-            saving = true
-            try {
-                withContext(Dispatchers.IO) {
-                    val existing = container.conversations.get(newId)
-                    if (existing == null) container.trpgCheckpoints.branch(conversationId, checkpointId, title, newId).id
-                    else {
-                        val origin = container.trpg.get(newId).state.campaign.origin
-                        require(origin?.sourceConversationId == conversationId && origin.checkpointId == checkpointId && existing.title == title)
-                        newId
+            withContext(Dispatchers.Main.immediate) {
+                check(!streaming && !saving)
+                saving = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        val existing = container.conversations.get(newId)
+                        if (existing == null) container.trpgCheckpoints.branch(conversationId, checkpointId, title, newId).id
+                        else {
+                            val origin = container.trpg.get(newId).state.campaign.origin
+                            require(origin?.sourceConversationId == conversationId && origin.checkpointId == checkpointId && existing.title == title)
+                            newId
+                        }
                     }
-                }
-            } finally { saving = false }
+                } finally { saving = false }
+            }
         }, onOpenConversation = onOpenConversation, onDismiss = { checkpointsOpen = false })
 
     exportPreview?.let { content -> TrpgExportDialog(content, chinese,
@@ -308,12 +310,15 @@ internal fun TrpgChatBar(
             saving = saving,
             conflictMessage = conflictMsg,
             chinese = chinese,
+            retryRefresh = if (display.refreshFailed) display::retry else null,
             onSave = { expectedRev, next -> persistState(expectedRev, next, true) },
             onReloadLatest = {
-                val latest = withContext(Dispatchers.IO) { container.trpg.get(conversationId) }
-                session = latest
-                conflictMsg = null
-                latest
+                withContext(Dispatchers.Main.immediate) {
+                    val latest = withContext(Dispatchers.IO) { container.trpg.get(conversationId) }
+                    val accepted = display.latest(latest)
+                    conflictMsg = null
+                    accepted
+                }
             },
             onDismiss = { sheetOpen = false },
         )

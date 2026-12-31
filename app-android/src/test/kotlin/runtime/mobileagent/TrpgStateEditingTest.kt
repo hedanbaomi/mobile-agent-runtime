@@ -16,6 +16,28 @@ class TrpgStateEditingTest {
         assertEquals(-1_000_000, adjustTrpgResource(TrpgResource("Debt", -1_000_000), -1).current)
     }
 
+    @Test fun customStatIssuesExplainRejectedInputWithoutChangingTheDomainRules() {
+        val sheet = TrpgState(resources = listOf(TrpgResource("HP", 1)))
+        assertFalse(TrpgResourceInput().pending)
+        assertTrue(TrpgResourceInput(current = "-1").pending)
+        assertTrue(TrpgResourceInput(maximum = "").pending)
+        fun check(input: TrpgResourceInput, issue: TrpgInputIssue, state: TrpgState = sheet) {
+            assertTrue(input.pending)
+            assertThrows(IllegalArgumentException::class.java) {
+                addTrpgResource(state, input.name, input.current, input.maximum)
+            }
+            assertEquals(issue, input.explainRejection(state))
+        }
+        check(TrpgResourceInput("   "), TrpgInputIssue.NAME)
+        check(TrpgResourceInput(" HP "), TrpgInputIssue.DUPLICATE)
+        check(TrpgResourceInput("MP", "-1000001"), TrpgInputIssue.CURRENT)
+        check(TrpgResourceInput("MP", "0", "-1"), TrpgInputIssue.MAXIMUM)
+        check(TrpgResourceInput("MP"), TrpgInputIssue.FULL,
+            sheet.copy(resources = (1..32).map { TrpgResource("R$it", it) }))
+        check(TrpgResourceInput("MP"), TrpgInputIssue.OTHER, sheet.copy(notes = "x".repeat(8193)))
+        assertEquals(TrpgResource("MP", 15, 10), addTrpgResource(sheet, " MP ", "15", "10").resources.last())
+    }
+
     @Test fun invalidMaximumOrBoundsNeverBecomeAnUnlimitedResource() {
         val state = TrpgState()
         for (invalid in listOf("abc", "2147483648", "-1", "1000001")) {

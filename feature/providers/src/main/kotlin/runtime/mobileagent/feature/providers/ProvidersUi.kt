@@ -86,6 +86,7 @@ data class ProviderCardUi(
     val status: String = "",
     val modelCount: Int = 0,
     val secretConfigured: Boolean = false,
+    val revision: Int = 0,
 )
 
 data class ProviderModelUi(
@@ -110,6 +111,7 @@ data class ProviderModelUi(
     val contextWindowTarget: String = "",
     val contextWindowRecorded: Boolean = false,
     val contextWindowSource: ContextLimitSource = ContextLimitSource.USER_DECLARED,
+    val revision: Int = 0,
 )
 
 /** What the context window column says: no fabricated, no silently stale number. */
@@ -378,6 +380,8 @@ data class ProvidersUiState(
     val editorError: String? = null,
     val deleteModelCount: Int = 0,
     val deleteSnapshotCount: Int = 0,
+    val deletePreviewReady: Boolean = false,
+    val deleting: Boolean = false,
 )
 
 data class ProvidersActions(
@@ -386,7 +390,8 @@ data class ProvidersActions(
     val onOpenEditor: (String?) -> Unit = {},
     val onCloseEditor: () -> Unit = {},
     val onSave: () -> Unit = {},
-    val onDelete: () -> Unit = {},
+    val onDelete: (String) -> Unit = {},
+    val onRefreshDeletePreview: () -> Unit = {},
     val onEditModel: (String?) -> Unit = {},
     val onDeleteModel: (String) -> Unit = {},
     val onProbe: () -> Unit = {},
@@ -404,6 +409,10 @@ fun ProvidersScreen(
     renderEditorAsPage: Boolean = false,
 ) {
     val zh = state.language.equals("zh-CN", true)
+    if (state.deleting) {
+        ProviderRemovalProgress(modifier)
+        return
+    }
     if (state.editorOpen && renderEditorAsPage) {
         ProviderEditorPage(state, actions, zh, modifier)
         return
@@ -421,7 +430,7 @@ fun ProvidersScreen(
                     ProviderDetail(
                         state,
                         actions,
-                        onRequestDeleteProvider = { deleteProviderId = it },
+                        onRequestDeleteProvider = { actions.onRefreshDeletePreview(); deleteProviderId = it },
                         onRequestDeleteModel = { deleteModelId = it },
                         onRequestConnection = { connectionRequested = true },
                         onRequestProbe = { probeRequested = true },
@@ -435,7 +444,7 @@ fun ProvidersScreen(
                 ProviderDetail(
                     state,
                     actions,
-                    onRequestDeleteProvider = { deleteProviderId = it },
+                    onRequestDeleteProvider = { actions.onRefreshDeletePreview(); deleteProviderId = it },
                     onRequestDeleteModel = { deleteModelId = it },
                     onRequestConnection = { connectionRequested = true },
                     onRequestProbe = { probeRequested = true },
@@ -478,26 +487,11 @@ fun ProvidersScreen(
             dismissButton = { TextButton(onClick = { probeRequested = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
         )
     }
-    deleteProviderId?.let { providerId ->
-        val name = state.providers.firstOrNull { it.id == providerId }?.name.orEmpty()
-        ProviderAlertDialog(
-            onDismissRequest = { deleteProviderId = null },
-            title = { Text(stringResource(R.string.ui_delete_provider_b27fe928)) },
-            text = { Text(
-                stringResource(R.string.ui_delete_s_and_its_model_metadata_53e098e3, (name), (state.deleteModelCount), (state.deleteSnapshotCount))
-            ) },
-            confirmButton = { Button(onClick = { deleteProviderId = null; actions.onDelete() }) { Text(stringResource(R.string.ui_delete_5b875326)) } },
-            dismissButton = { TextButton(onClick = { deleteProviderId = null }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
-        )
+    deleteProviderId?.let { id ->
+        ProviderRemovalDialog(state, actions, id, modelId = null) { deleteProviderId = null }
     }
-    deleteModelId?.let { modelId ->
-        ProviderAlertDialog(
-            onDismissRequest = { deleteModelId = null },
-            title = { Text(stringResource(R.string.ui_delete_model_metadata_c109a272)) },
-            text = { Text(stringResource(R.string.ui_this_removes_the_model_from_the_05f9aab4)) },
-            confirmButton = { Button(onClick = { deleteModelId = null; actions.onDeleteModel(modelId) }) { Text(stringResource(R.string.ui_delete_5b875326)) } },
-            dismissButton = { TextButton(onClick = { deleteModelId = null }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
-        )
+    deleteModelId?.let { id ->
+        ProviderRemovalDialog(state, actions, state.selectedProviderId, modelId = id) { deleteModelId = null }
     }
 }
 
@@ -633,7 +627,7 @@ private fun ProviderDetail(
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
-    var providerMenuOpen by remember { mutableStateOf(false) }
+    var providerMenuOpen by remember(provider) { mutableStateOf(false) }
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -690,7 +684,7 @@ private fun ProviderDetail(
     Text(stringResource(R.string.ui_models_and_capabilities_1b9330b3), style = MaterialTheme.typography.titleMedium)
     if (state.models.isEmpty()) Text(stringResource(R.string.ui_no_model_metadata_is_available_62aa07af), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
     state.models.forEach { model ->
-        var modelMenuOpen by remember(model.id) { mutableStateOf(false) }
+        var modelMenuOpen by remember(provider, model) { mutableStateOf(false) }
         Card(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("provider.model.${model.id}")) {
             Column(Modifier.padding(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -724,6 +718,7 @@ private fun ProviderDetail(
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.ui_delete_5b875326)) },
                                 onClick = { modelMenuOpen = false; onRequestDeleteModel(model.id) },
+                                modifier = Modifier.testTag("provider.model.delete.${model.id}"),
                             )
                         }
                     }

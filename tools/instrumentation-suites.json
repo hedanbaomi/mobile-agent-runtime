@@ -150,6 +150,7 @@
       "runtime.mobileagent.OfficePunctuationEmbeddingDeviceTest",
       "runtime.mobileagent.PdfParserMemoryDeviceTest",
       "runtime.mobileagent.ProviderBudgetValidationTest",
+      "runtime.mobileagent.ProviderRemovalDeviceTest",
       "runtime.mobileagent.ProvidersTypedUiTest",
       "runtime.mobileagent.ProvidersViewModelConnectionDeviceTest",
       "runtime.mobileagent.PythonModelInvokeBrokerTest",

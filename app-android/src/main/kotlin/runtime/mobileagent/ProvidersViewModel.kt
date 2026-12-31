@@ -274,7 +274,8 @@ class ProvidersViewModel @JvmOverloads constructor(
                 viewModelScope.launch {
                     val value = refreshContextWindow(provider, model)
                     if (value != null && savedGeneration == probeGeneration) {
-                        status.value = "已保存。上下文窗口：$value tokens（服务商目录）。"
+                        status.value = runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app)
+                            .resources.getQuantityString(R.plurals.provider_check_saved_context, value, value)
                     }
                 }
             }
@@ -560,7 +561,8 @@ class ProvidersViewModel @JvmOverloads constructor(
                         // The network result remains authoritative; a local
                         // audit write failure must not turn a successful probe
                         // into a connection failure in the UI.
-                        status.value = "能力探测完成，但验证记录未能保存。"
+                        status.value = runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app)
+                            .getString(R.string.provider_check_record_failed)
                     }
                     val latest = runCatching {
                         withContext(Dispatchers.IO) { app.container.profiles.getModel(model.id) }
@@ -845,34 +847,11 @@ class ProvidersViewModel @JvmOverloads constructor(
     private fun elapsedMillis(started: Long): Long =
         ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
 
-    private fun connectionStatus(result: ProviderConnectionResult): String = when (result) {
-        is ProviderConnectionResult.Success -> "连接成功。"
-        is ProviderConnectionResult.Failure -> "连接失败：${connectionErrorStatusLabel(result.code)}。"
-    }
+    private fun connectionStatus(result: ProviderConnectionResult): String =
+        runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app).providerConnectionSummary(result)
 
     private fun capabilityStatus(result: CapabilityProbeStatus, charged: Boolean): String =
-        when (result) {
-            CapabilityProbeStatus.SUCCEEDED -> "能力探测完成。"
-            CapabilityProbeStatus.PARTIAL -> "能力探测完成，部分项目未确认或不受支持。未确认不代表实际对话或工具不可用。"
-            CapabilityProbeStatus.FAILED -> "能力探测失败。这不是 Base URL 无效；请先看连接测试结果。"
-            CapabilityProbeStatus.PROFILE_ONLY -> "仅记录配置声明，未完成真实验证。"
-        } + if (charged) "可能产生服务商费用。" else "未发送可能计费请求。"
-
-    private fun connectionErrorStatusLabel(code: ProviderConnectionErrorCode): String = when (code) {
-        ProviderConnectionErrorCode.NETWORK_UNREACHABLE -> "网络不可达"
-        ProviderConnectionErrorCode.TLS_FAILURE -> "安全连接失败"
-        ProviderConnectionErrorCode.TIMEOUT -> "请求超时"
-        ProviderConnectionErrorCode.AUTH_FAILED -> "认证失败"
-        ProviderConnectionErrorCode.ENDPOINT_UNSUPPORTED -> "端点不支持"
-        ProviderConnectionErrorCode.MODEL_NOT_FOUND -> "模型不存在"
-        ProviderConnectionErrorCode.RATE_LIMITED -> "请求受限"
-        ProviderConnectionErrorCode.FEATURE_UNSUPPORTED -> "请求能力不支持"
-        ProviderConnectionErrorCode.PROVIDER_REJECTED -> "服务商拒绝请求"
-        ProviderConnectionErrorCode.INVALID_RESPONSE -> "响应无效"
-        ProviderConnectionErrorCode.CONFIG_INVALID -> "配置无效"
-        ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE -> "凭据不可用"
-        ProviderConnectionErrorCode.UNKNOWN -> "未知错误"
-    }
+        runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app).providerCapabilitySummary(result, charged)
 
     private fun CapabilityCheckStatus.toProbeSummary(): String = when (this) {
         CapabilityCheckStatus.VERIFIED -> "verified"

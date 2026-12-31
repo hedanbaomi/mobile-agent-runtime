@@ -44,6 +44,27 @@ import runtime.mobileagent.provider.ProviderConnectionResult
  */
 @RunWith(AndroidJUnit4::class)
 class ProvidersViewModelConnectionDeviceTest {
+    @Test fun checkSummariesUseTheSelectedLocaleAndPreserveBillingUncertainty() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        fun localized(locale: java.util.Locale) = base.createConfigurationContext(
+            android.content.res.Configuration(base.resources.configuration).apply { setLocale(locale) },
+        )
+        val en = localized(java.util.Locale.US)
+        val zh = localized(java.util.Locale.SIMPLIFIED_CHINESE)
+        val failure = ProviderConnectionResult.Failure(
+            code = ProviderConnectionErrorCode.AUTH_FAILED, retryable = false, charged = false,
+        )
+        assertTrue(en.providerConnectionSummary(failure).contains("Authentication failed"))
+        assertTrue(zh.providerConnectionSummary(failure).contains("认证失败"))
+        assertTrue(en.providerCapabilitySummary(CapabilityProbeStatus.PARTIAL, true).contains("charges may apply"))
+        assertTrue(zh.providerCapabilitySummary(CapabilityProbeStatus.FAILED, true).contains("可能产生服务商费用"))
+        assertTrue(en.providerCapabilitySummary(CapabilityProbeStatus.PROFILE_ONLY, false).contains("No potentially billable"))
+        val window = R.plurals.provider_check_saved_context
+        assertTrue(en.resources.getQuantityString(window, 1, 1).endsWith("1 token."))
+        assertTrue(en.resources.getQuantityString(window, 4096, 4096).endsWith("4096 tokens."))
+        assertTrue(zh.resources.getQuantityString(window, 4096, 4096).contains("4096 个词元"))
+    }
+
     @Test
     fun googleProfilesPersistAndChangingAuthRequiresFreshCredentialsWithoutTraffic() {
         val harness = harness(onTest = { error("Saving must not send a request") })

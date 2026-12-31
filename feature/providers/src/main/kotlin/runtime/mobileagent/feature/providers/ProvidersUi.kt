@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -66,8 +67,10 @@ import runtime.mobileagent.domain.ModelRole
 import runtime.mobileagent.domain.isGoogleNative
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -235,14 +238,7 @@ fun providerBudgetError(
 ): String? {
     // Shared semantics with ProvidersViewModel: the same domain decision decides
     // whether the editor may save.
-    val error = validateBudgetSelection(
-        manualContext = parsePositiveProviderBudget(contextLimit),
-        manualOutput = parsePositiveProviderBudget(outputLimit),
-        contextMode = parseContextLimitMode(contextLimitMode),
-        outputMode = parseOutputLimitMode(outputLimitMode),
-        declaredWindow = parsePositiveProviderBudget(contextWindowValue),
-        declaredWindowRawFilled = contextWindowValue.isNotBlank(),
-    )
+    val error = budgetIssue(contextLimit, outputLimit, outputLimitMode, contextLimitMode, contextWindowValue)
     return when (error) {
         null -> null
         BudgetValidationError.MANUAL_CONTEXT_REQUIRED ->
@@ -255,6 +251,22 @@ fun providerBudgetError(
             if (zh) "输出预算不能超过已知的上下文窗口。" else "Output budget cannot exceed the known context window."
     }
 }
+
+private fun budgetIssue(
+    contextLimit: String,
+    outputLimit: String,
+    outputLimitMode: String,
+    contextLimitMode: String,
+    contextWindowValue: String,
+): BudgetValidationError? = validateBudgetSelection(
+    manualContext = parsePositiveProviderBudget(contextLimit),
+    manualOutput = parsePositiveProviderBudget(outputLimit),
+    contextMode = parseContextLimitMode(contextLimitMode),
+    outputMode = parseOutputLimitMode(outputLimitMode),
+    declaredWindow = parsePositiveProviderBudget(contextWindowValue),
+    declaredWindowRawFilled = contextWindowValue.isNotBlank(),
+)
+
 fun parseContextLimitMode(raw: String): ContextLimitMode =
     runCatching { ContextLimitMode.valueOf(raw.trim().uppercase()) }.getOrDefault(ContextLimitMode.MANUAL)
 
@@ -885,7 +897,8 @@ private fun ProviderEditorFields(
             onValueChange = { actions.onDraftChange(draft.copy(modelId = it)) },
             label = { Text(stringResource(R.string.ui_model_id_263d1656)) },
             singleLine = true,
-            keyboardOptions = noCorrectionAscii,
+            keyboardOptions = noCorrectionAscii.copy(imeAction = ImeAction.Done),
+            keyboardActions = finishProviderEntry(),
             modifier = Modifier.fillMaxWidth().testTag("provider.modelId"),
         )
         if (draft.modelProfileId == null && draft.modelId.isBlank()) {
@@ -909,7 +922,7 @@ private fun ProviderEditorFields(
                 Text(stringResource(if (showAdvanced) R.string.provider_hide_advanced else R.string.provider_show_advanced))
             }
             if (showAdvanced) {
-                ProviderModelLimits(state, actions, zh, budgetError, noCorrectionText, noCorrectionAscii)
+                ProviderModelLimits(state, actions, zh, budgetError, noCorrectionText)
             }
         }
     }
@@ -962,9 +975,11 @@ private fun ProviderModelLimits(
     zh: Boolean,
     budgetError: String?,
     noCorrectionText: KeyboardOptions,
-    noCorrectionAscii: KeyboardOptions,
 ) {
     val draft = state.draft
+    val problem = if (budgetError == null) null else budgetIssue(
+        draft.contextLimit, draft.outputLimit, draft.outputLimitMode, draft.contextLimitMode, draft.contextWindowValue,
+    )
     OutlinedTextField(draft.parametersJson, { actions.onDraftChange(draft.copy(parametersJson = it)) }, label = { Text(stringResource(R.string.ui_parameters_json_055688f2)) }, keyboardOptions = noCorrectionText, minLines = 2, modifier = Modifier.fillMaxWidth())
     Text(stringResource(R.string.ui_context_window_4753e4c3), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.contextLimit.title"))
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -983,9 +998,19 @@ private fun ProviderModelLimits(
     }
     Text(effectiveContextWindowSource(draft, zh, state.models.firstOrNull { it.id == draft.modelProfileId }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("provider.contextLimit.effectiveSource"))
     if (parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO) {
-        OutlinedTextField(draft.contextWindowValue, { actions.onDraftChange(draft.copy(contextWindowValue = it)) }, label = { Text(stringResource(R.string.ui_declared_window_optional_overrides_catalog_3d6373f6)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.contextWindowValue"))
+        ProviderBudgetField(
+            value = draft.contextWindowValue,
+            label = R.string.ui_declared_window_optional_overrides_catalog_3d6373f6,
+            tag = "provider.contextWindowValue",
+            error = budgetError.takeIf { problem == BudgetValidationError.DECLARED_WINDOW_INVALID },
+        ) { actions.onDraftChange(draft.copy(contextWindowValue = it)) }
     } else {
-        OutlinedTextField(draft.contextLimit, { actions.onDraftChange(draft.copy(contextLimit = it)) }, label = { Text(stringResource(R.string.ui_context_window_manual_02e8213a)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && parsePositiveProviderBudget(draft.contextLimit) == null)
+        ProviderBudgetField(
+            value = draft.contextLimit,
+            label = R.string.ui_context_window_manual_02e8213a,
+            tag = "provider.contextLimit",
+            error = budgetError.takeIf { problem == BudgetValidationError.MANUAL_CONTEXT_REQUIRED },
+        ) { actions.onDraftChange(draft.copy(contextLimit = it)) }
     }
     Text(stringResource(R.string.ui_maximum_output_388d082c), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.outputLimit.title"))
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1008,9 +1033,48 @@ private fun ProviderModelLimits(
         modifier = Modifier.testTag("provider.outputLimit.effectiveSource"),
     )
     if (parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL) {
-        OutlinedTextField(draft.outputLimit, { actions.onDraftChange(draft.copy(outputLimit = it)) }, label = { Text(stringResource(R.string.ui_output_budget_963a4487)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && (parsePositiveProviderBudget(draft.outputLimit) == null || (parsePositiveProviderBudget(draft.contextLimit)?.let { context -> parsePositiveProviderBudget(draft.outputLimit)?.let { output -> output > context } } == true)))
+        ProviderBudgetField(
+            value = draft.outputLimit,
+            label = R.string.ui_output_budget_963a4487,
+            tag = "provider.outputLimit",
+            error = budgetError.takeIf {
+                problem == BudgetValidationError.MANUAL_OUTPUT_REQUIRED || problem == BudgetValidationError.OUTPUT_EXCEEDS_WINDOW
+            },
+        ) { actions.onDraftChange(draft.copy(outputLimit = it)) }
     }
     Text(stringResource(R.string.ui_follow_the_provider_limit_local_run_2aa62ff2), style = MaterialTheme.typography.labelSmall)
+}
+
+/** Finishing one entry never submits the form, tests a model or starts a paid request. */
+@Composable
+private fun finishProviderEntry(): KeyboardActions {
+    val focus = LocalFocusManager.current
+    return KeyboardActions(onDone = { focus.clearFocus() })
+}
+
+@Composable
+private fun ProviderBudgetField(
+    value: String,
+    label: Int,
+    tag: String,
+    error: String?,
+    onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(stringResource(label)) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { message -> { Text(message) } },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = finishProviderEntry(),
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+    )
 }
 
 @Composable
@@ -1120,7 +1184,7 @@ private fun capabilityStatusLabel(status: CapabilityCheckStatus, zh: Boolean): S
     CapabilityCheckStatus.UNKNOWN -> if (zh) "未确认" else "Inconclusive"
 }
 
-private fun connectionErrorLabel(error: ProviderConnectionErrorCode?, zh: Boolean): String = when (error) {
+fun connectionErrorLabel(error: ProviderConnectionErrorCode?, zh: Boolean): String = when (error) {
     ProviderConnectionErrorCode.NETWORK_UNREACHABLE -> if (zh) "网络不可达" else "Network unreachable"
     ProviderConnectionErrorCode.TLS_FAILURE -> if (zh) "TLS 安全连接失败" else "TLS failure"
     ProviderConnectionErrorCode.TIMEOUT -> if (zh) "请求超时" else "Timeout"

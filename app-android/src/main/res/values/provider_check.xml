@@ -1,0 +1,18 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_check_connected">Connection successful.</string>
+    <string name="provider_check_failed">Connection failed. %1$s.</string>
+    <string name="provider_check_complete">Capability check completed.</string>
+    <string name="provider_check_partial">Some capabilities are unsupported or unverified. Unverified features may still work in chat.</string>
+    <string name="provider_check_probe_failed">Capability check failed. Review the individual results and connection settings.</string>
+    <string name="provider_check_profile">Only the declared settings were recorded. Capabilities have not been verified.</string>
+    <string name="provider_check_billing">Provider charges may apply.</string>
+    <string name="provider_check_free">No potentially billable request was sent.</string>
+    <string name="provider_check_result">%1$s %2$s</string>
+    <string name="provider_check_record_failed">The check finished, but its verification record could not be saved.</string>
+    <plurals name="provider_check_saved_context">
+        <item quantity="one">Saved. The provider catalog lists a context window of %1$d token.</item>
+        <item quantity="other">Saved. The provider catalog lists a context window of %1$d tokens.</item>
+    </plurals>
+</resources>

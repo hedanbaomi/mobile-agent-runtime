@@ -103,7 +103,12 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
         selectedModels.singleOrNull { it.id == modelId },
     )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
-        onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
+        onSelectProvider = {
+            if (selectedId != it) vm.status.value = ""
+            selectedProviderId = it
+            probeModelId = null
+            vm.clearProbe()
+        },
         onDraftChange = { nextDraft ->
             if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
             if (providerDraft.tools != nextDraft.tools) vm.recordCapabilityToggle("tools", nextDraft.tools)
@@ -157,13 +162,13 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
             providerBaseline = providerDraft; providerError = null; editorOpen = true
         },
         onDeleteModel = vm::deleteModel,
-        onProbe = { modelId ->
-            probeModelId = modelId
-            vm.probe(modelId, approved = true, confirmed = displayedSelection(modelId))
+        onProbe = {
+            probeModelId = it
+            vm.probe(it, approved = true, confirmed = displayedSelection(it))
         },
-        onTestConnection = { modelId ->
-            probeModelId = modelId
-            vm.testConnection(modelId, approved = true, confirmed = displayedSelection(modelId))
+        onTestConnection = {
+            probeModelId = it
+            vm.testConnection(it, approved = true, confirmed = displayedSelection(it))
         },
         onCloseProbe = { probeModelId = null; vm.clearProbe() }, onOpenMcpSettings = onOpenMcp,
     )

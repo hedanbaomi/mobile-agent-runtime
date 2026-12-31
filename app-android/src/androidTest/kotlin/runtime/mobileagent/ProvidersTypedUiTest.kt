@@ -15,8 +15,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -115,19 +116,19 @@ class ProvidersTypedUiTest {
         }
         val confirm = compose.onNodeWithTag("provider.check.confirm")
         compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
-        confirm.assertIsNotEnabled()
+        confirm.assert(isNotEnabled())
         compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
         compose.runOnIdle { ui.value = ui.value.copy(models = listOf(zeta, alpha)) }
-        confirm.assertIsEnabled().performClick()
+        confirm.assert(isEnabled()).performClick()
         compose.runOnIdle { assertEquals(listOf("connection:z"), calls) }
 
         compose.onNodeWithTag("provider.capabilityProbe").performScrollTo().performClick()
-        confirm.assertIsNotEnabled()
+        confirm.assert(isNotEnabled())
         compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
         compose.runOnIdle { ui.value = ui.value.copy(models = listOf(alpha)) }
-        confirm.assertIsNotEnabled()
+        confirm.assert(isNotEnabled())
         compose.onNodeWithTag("provider.check.model.a").performScrollTo().performClick()
-        confirm.assertIsEnabled().performClick()
+        confirm.assert(isEnabled()).performClick()
         compose.runOnIdle { assertEquals(listOf("connection:z", "capability:a"), calls) }
 
         compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()

@@ -1,0 +1,17 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_check_connected">连接成功。</string>
+    <string name="provider_check_failed">连接失败，%1$s。</string>
+    <string name="provider_check_complete">能力探测完成。</string>
+    <string name="provider_check_partial">部分能力不受支持或尚未确认。未确认的功能在对话中仍可能可用。</string>
+    <string name="provider_check_probe_failed">能力探测失败，请查看分项结果和连接设置。</string>
+    <string name="provider_check_profile">仅记录配置声明，尚未完成实际验证。</string>
+    <string name="provider_check_billing">可能产生服务商费用。</string>
+    <string name="provider_check_free">未发送可能计费的请求。</string>
+    <string name="provider_check_result">%1$s%2$s</string>
+    <string name="provider_check_record_failed">探测已完成，但未能保存验证记录。</string>
+    <plurals name="provider_check_saved_context">
+        <item quantity="other">已保存。服务商目录标注的上下文窗口为 %1$d 个词元。</item>
+    </plurals>
+</resources>

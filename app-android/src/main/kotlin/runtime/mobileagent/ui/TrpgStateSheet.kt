@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -78,7 +77,7 @@ internal fun TrpgStateSheetDialog(
     var newResMax by remember { mutableStateOf("10") }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    TrpgRecordDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("trpg.sheet.dialog"),
         title = {
@@ -242,9 +241,6 @@ private fun TrpgOverviewTab(
     val resourceKeyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focus.clearFocus() })
     // Manual resource edit is draft-only; invalid input keeps the dialog and the draft intact.
     var editingResource by remember { mutableStateOf<TrpgResource?>(null) }
-    var editText by remember { mutableStateOf("") }
-    var editAsDelta by remember { mutableStateOf(false) }
-    var editError by remember { mutableStateOf<String?>(null) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TrpgRuleset.entries.forEach { ruleset ->
             FilterChip(
@@ -338,12 +334,7 @@ private fun TrpgOverviewTab(
                     enabled = writable,
                 ) { Text("-1") }
                 TextButton(
-                    onClick = {
-                        editingResource = res
-                        editText = res.current.toString()
-                        editAsDelta = false
-                        editError = null
-                    },
+                    onClick = { editingResource = res },
                     enabled = writable,
                     contentPadding = PaddingValues(horizontal = 6.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
@@ -429,90 +420,14 @@ private fun TrpgOverviewTab(
         }
     }
     editingResource?.let { resource ->
-        AlertDialog(
-            onDismissRequest = { editingResource = null },
-            modifier = Modifier.testTag("trpg.sheet.res.value.dialog"),
-            title = { Text(if (chinese) "编辑 ${resource.name}" else "Edit ${resource.name}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (chinese) "当前值 ${resource.current}${resource.maximum?.let { "/$it" }.orEmpty()}"
-                        else "Current ${resource.current}${resource.maximum?.let { "/$it" }.orEmpty()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !editAsDelta,
-                            onClick = { if (editAsDelta) editText = resource.current.toString(); editAsDelta = false; editError = null },
-                            enabled = writable,
-                            label = { Text(if (chinese) "设为绝对值" else "Set value") },
-                            modifier = Modifier.testTag("trpg.sheet.res.value.mode.set"),
-                        )
-                        FilterChip(
-                            selected = editAsDelta,
-                            onClick = { if (!editAsDelta) editText = "0"; editAsDelta = true; editError = null },
-                            enabled = writable,
-                            label = { Text(if (chinese) "增减量" else "Adjust") },
-                            modifier = Modifier.testTag("trpg.sheet.res.value.mode.delta"),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = editText,
-                        onValueChange = { editText = it; editError = null },
-                        enabled = writable,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = resourceKeyboardActions,
-                        label = {
-                            Text(
-                                if (editAsDelta) {
-                                    if (chinese) "增减量（如 -3）" else "Delta (e.g. -3)"
-                                } else {
-                                    if (chinese) "绝对值（-1000000..1000000）" else "Value (-1000000..1000000)"
-                                },
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("trpg.sheet.res.value.input"),
-                    )
-                    editError?.let { message ->
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.testTag("trpg.sheet.res.value.error"),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val next = resolveTrpgResourceValue(resource.current, editText, editAsDelta)
-                        if (next == null) {
-                            editError = if (chinese) {
-                                "请输入整数；调整后的值必须在 -1000000 到 1000000 之间。"
-                            } else {
-                                "Enter an integer; the resulting value must be between -1000000 and 1000000."
-                            }
-                        } else {
-                            onDraftChange(
-                                draft.copy(resources = draft.resources.map {
-                                    if (it.name == resource.name) it.copy(current = next) else it
-                                }),
-                            )
-                            editingResource = null
-                            editError = null
-                        }
-                    },
-                    enabled = writable,
-                    modifier = Modifier.testTag("trpg.sheet.res.value.apply"),
-                ) { Text(if (chinese) "应用" else "Apply") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { editingResource = null },
-                    modifier = Modifier.testTag("trpg.sheet.res.value.cancel"),
-                ) { Text(if (chinese) "取消" else "Cancel") }
+        TrpgResourceValueDialog(
+            resource = resource, writable = writable, chinese = chinese,
+            onDismiss = { editingResource = null },
+            onApply = { next ->
+                onDraftChange(draft.copy(resources = draft.resources.map {
+                    if (it.name == resource.name) it.copy(current = next) else it
+                }))
+                editingResource = null
             },
         )
     }

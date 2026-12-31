@@ -1,6 +1,16 @@
 <!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <resources>
+    <string name="trpg_value_title">Edit %1$s</string>
+    <string name="trpg_value_current">Current %1$s</string>
+    <string name="trpg_value_preview">After applying   %1$s → %2$s</string>
+    <string name="trpg_value_set">Set value</string>
+    <string name="trpg_value_adjust">Adjust by</string>
+    <string name="trpg_value_absolute">New value</string>
+    <string name="trpg_value_delta">Change (e.g. -3)</string>
+    <string name="trpg_value_invalid">Enter an integer. The result must be between −1,000,000 and 1,000,000.</string>
+    <string name="trpg_value_apply">Apply</string>
+    <string name="trpg_value_cancel">Cancel</string>
     <string name="database_recovery_title">This database needs a newer app</string>
     <string name="database_recovery_help">Install a compatible app to keep using this data. You can save the database files for recovery. This copy is not a complete transfer backup.</string>
     <string name="database_recovery_export">Save recovery copy</string>

@@ -32,6 +32,7 @@ HOST_FILES = (
     'app-android/src/main/kotlin/runtime/mobileagent/ChatDisplayNotice.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatMessageProjection.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatHistoryReader.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/ui/TrpgResourceValueDialog.kt',
 )
 
 def presentation_modules(root):

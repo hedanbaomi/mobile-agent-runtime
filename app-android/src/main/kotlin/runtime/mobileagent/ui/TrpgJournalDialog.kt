@@ -22,17 +22,22 @@ internal fun TrpgJournalDialog(
     onUndo: (String) -> Unit, onLoadEarlier: () -> Unit, onDismiss: () -> Unit,
     latestTurn: List<TrpgEvent> = emptyList(),
 ) {
-    AlertDialog(
+    TrpgRecordDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("trpg.journal.dialog"),
         title = { Text(if (chinese) "跑团日志" else "Campaign journal") },
         text = {
             Column {
-                Text(if (chinese) "骰点与结算会自动保存。撤销保留记录；只撤销最近一次状态变更。"
-                    else "Rolls and settlements are saved. Undo keeps history and reverses only the latest state change.",
-                    style = MaterialTheme.typography.bodySmall)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp).testTag("trpg.journal.events"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        Text(if (chinese) "骰点与结算会自动保存。撤销保留记录；只撤销最近一次状态变更。"
+                            else "Rolls and settlements are saved. Undo keeps history and reverses only the latest state change.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     if (latestTurn.isNotEmpty()) item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("trpg.journal.turn_summary")) {
                             Text(if (chinese) "最近一轮 · ${latestTurn.size} 次结算" else "Latest turn · ${latestTurn.size} settlements", style = MaterialTheme.typography.titleSmall)

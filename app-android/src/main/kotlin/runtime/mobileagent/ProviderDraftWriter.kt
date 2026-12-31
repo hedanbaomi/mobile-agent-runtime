@@ -48,7 +48,13 @@ internal sealed interface ProviderWriteResult {
 }
 
 /** The editor only consumes this receipt. Never put the draft or a credential in saved state. */
-internal class ProviderEditorResult(val providerId: String?, val configuredChat: Boolean)
+internal class ProviderEditorResult(
+    val providerId: String?,
+    val configuredChat: Boolean,
+    guided: Boolean = false,
+) {
+    val returnToChat: Boolean = guided && configuredChat && providerId != null
+}
 
 /** Blocking validation, Keystore access, transaction and readback. No Compose or navigation state here. */
 internal class ProviderDraftWriter(private val app: MobileAgentApp) {

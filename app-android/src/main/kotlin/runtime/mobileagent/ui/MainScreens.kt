@@ -481,7 +481,9 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 onOpenMcp = { requestRoute(AppRoutes.MCP) },
                                 startSetup = setupRoute == AppRoutes.PROVIDERS,
                                 consumeSetup = { setupRoute = null },
-                                onConfigured = { requestRoute(AppRoutes.CHAT) },
+                                onConfigured = {
+                                    if (route == AppRoutes.PROVIDERS) requestRoute(AppRoutes.CHAT)
+                                },
                             )
                         }
                         composable(AppRoutes.KNOWLEDGE) { KnowledgeRoute(knowledgeVm, chinese, ::requestRoute) }

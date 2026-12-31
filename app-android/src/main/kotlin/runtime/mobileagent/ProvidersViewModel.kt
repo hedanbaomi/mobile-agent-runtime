@@ -135,14 +135,16 @@ class ProvidersViewModel @JvmOverloads constructor(
     internal fun saveFromEditor(
         draft: ProviderDraft,
         worker: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+        guided: Boolean = false,
     ) {
-        viewModelScope.launch { saveDraft(draft, worker, fromEditor = true) }
+        viewModelScope.launch { saveDraft(draft, worker, fromEditor = true, guided = guided) }
     }
 
     internal suspend fun saveDraft(
         draft: ProviderDraft,
         worker: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
         fromEditor: Boolean = false,
+        guided: Boolean = false,
     ): Boolean = withContext(Dispatchers.Main.immediate) {
         if (busy.value || saving.value || editorResult.value != null) return@withContext false
         // Snapshot on Main, before a queued worker can observe a newer edit as its baseline.
@@ -178,7 +180,7 @@ class ProvidersViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            if (fromEditor) editorResult.value = ProviderEditorResult(provider.id, model?.role == ModelRole.CHAT)
+            if (fromEditor) editorResult.value = ProviderEditorResult(provider.id, model?.role == ModelRole.CHAT, guided)
             true
         } finally {
             saving.value = false

@@ -322,7 +322,7 @@ class ProvidersViewModelConnectionDeviceTest {
         try {
             worker.executor.execute { hold.await(10, TimeUnit.SECONDS) }
             instrumentation.runOnMainSync {
-                vm.saveFromEditor(draft, worker)
+                vm.saveFromEditor(draft, worker, guided = true)
                 vm.saveFromEditor(draft, worker)
             }
             instrumentation.runOnMainSync {
@@ -335,6 +335,7 @@ class ProvidersViewModelConnectionDeviceTest {
             val saved = vm.providers.single { it.name == name }
             assertEquals(saved.id, vm.editorResult.value?.providerId)
             assertTrue(vm.editorResult.value?.configuredChat == true)
+            assertTrue(vm.editorResult.value?.returnToChat == true)
             instrumentation.runOnMainSync {
                 vm.saveFromEditor(draft, worker)
                 assertFalse(vm.saving.value)
@@ -364,6 +365,14 @@ class ProvidersViewModelConnectionDeviceTest {
         assertEquals(null, vm.editorResult.value?.providerId)
         assertEquals(original, app.container.profiles.getModel(id))
         assertEquals(provider, app.container.profiles.getProvider(provider.id))
+    }
+
+    @Test
+    fun editorOnlyReturnsToChatForTheSuccessfulGuidedChatWrite() {
+        assertFalse(ProviderEditorResult(null, configuredChat = true, guided = true).returnToChat)
+        assertFalse(ProviderEditorResult("provider", configuredChat = false, guided = true).returnToChat)
+        assertFalse(ProviderEditorResult("provider", configuredChat = true).returnToChat)
+        assertTrue(ProviderEditorResult("provider", configuredChat = true, guided = true).returnToChat)
     }
 
     @Test

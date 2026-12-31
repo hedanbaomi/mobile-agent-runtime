@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.withResumed
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
@@ -37,21 +38,24 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
     var providerError by rememberSaveable { mutableStateOf<String?>(null) }
     var probeModelId by rememberSaveable { mutableStateOf<String?>(null) }
     val receipt = vm.editorResult.value
-    LaunchedEffect(receipt) {
+    LaunchedEffect(entry, receipt) {
         if (receipt == null) return@LaunchedEffect
-        vm.editorResult.value = null
-        if (receipt.providerId == null) {
-            providerError = vm.status.value
-        } else {
-            val continueSetup = guided && receipt.configuredChat
-            guided = false
-            editorOpen = false
-            providerDraft = providerDraft.copy(apiKey = "")
-            providerBaseline = providerDraft
-            providerError = null
-            selectedProviderId = receipt.providerId
-            onEditorState(AppRoutes.PROVIDERS, false, null)
-            if (continueSetup) onConfigured()
+        // An Activity saving its state must leave the result for the resumed destination.
+        entry.lifecycle.withResumed {
+            if (vm.editorResult.value !== receipt) return@withResumed
+            if (receipt.providerId == null) {
+                providerError = vm.status.value
+            } else {
+                guided = false
+                editorOpen = false
+                providerDraft = providerDraft.copy(apiKey = "")
+                providerBaseline = providerDraft
+                providerError = null
+                selectedProviderId = receipt.providerId
+                onEditorState(AppRoutes.PROVIDERS, false, null)
+                if (receipt.returnToChat) onConfigured()
+            }
+            vm.editorResult.value = null
         }
     }
     val providers = vm.providers.toList()
@@ -119,12 +123,13 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
     )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
         onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
-        onDraftChange = change@{ nextDraft ->
-            if (vm.saving.value || vm.editorResult.value != null) return@change
-            if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
-            if (providerDraft.tools != nextDraft.tools) vm.recordCapabilityToggle("tools", nextDraft.tools)
-            providerDraft = nextDraft
-            providerError = null
+        onDraftChange = { nextDraft ->
+            if (!vm.saving.value && vm.editorResult.value == null) {
+                if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
+                if (providerDraft.tools != nextDraft.tools) vm.recordCapabilityToggle("tools", nextDraft.tools)
+                providerDraft = nextDraft
+                providerError = null
+            }
         },
         onOpenEditor = { id ->
             val provider = providers.firstOrNull { it.id == id }
@@ -157,7 +162,7 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
                     outputLimitMode = runtime.mobileagent.domain.OutputLimitMode.valueOf(providerDraft.outputLimitMode),
                     contextLimitMode = runtime.mobileagent.domain.ContextLimitMode.valueOf(providerDraft.contextLimitMode),
                     contextWindowValue = providerDraft.contextWindowValue,
-                ))
+                ), guided = guided)
             }
         },
         onDelete = { selectedId?.let(vm::deleteProvider); selectedProviderId = null; vm.clearProbe() },

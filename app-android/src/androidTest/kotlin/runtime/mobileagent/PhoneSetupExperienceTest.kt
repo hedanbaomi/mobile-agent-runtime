@@ -133,6 +133,48 @@ class PhoneSetupExperienceTest {
         compose.runOnIdle { assertEquals(listOf("knowledge", "skills", "news", "mcp"), destinations) }
     }
 
+    @Test fun commonProviderSpellingsAndControlActionsFindTheRightSettingsWithoutGrantingAccess() {
+        var requests = 0
+        val language = mutableStateOf("en-US")
+        compose.setContent {
+            AppLocalizedResources(language.value) {
+                SettingsScreen(
+                    SettingsUiState(language = language.value),
+                    SettingsActions(
+                        onSelectAuthority = { requests++ },
+                        onEnableShizuku = { requests++ },
+                        onOpenAccessibilitySettings = { requests++ },
+                        onScreenObservationEnabled = { requests++ },
+                        onScreenActionsEnabled = { requests++ },
+                    ),
+                )
+            }
+        }
+        val find = compose.onNodeWithTag("settings.find")
+        for (locale in listOf("en-US", "zh-CN")) {
+            compose.runOnIdle { language.value = locale }
+            for (term in listOf("API-Key", "ＡＰＩ＿Ｋｅｙ", "API密钥")) {
+                find.performTextReplacement(term)
+                compose.onNodeWithTag("settings.models").assertExists()
+                compose.onNodeWithTag("settings.open.search").assertExists()
+            }
+            for (term in listOf("base_url", "Vertex Express", "Google AI Studio", "OpenAI/Responses")) {
+                find.performTextReplacement(term)
+                compose.onNodeWithTag("settings.models").assertExists()
+                compose.onNodeWithTag("settings.open.search").assertDoesNotExist()
+            }
+            find.performTextReplacement("---")
+            compose.onNodeWithTag("settings.find.empty").assertExists()
+            for (term in listOf("mouse click", "long press", "device_act", "控制手机", "模拟鼠标", "长按", "滚动")) {
+                find.performTextReplacement(term)
+                compose.onNodeWithTag("settings.phone.screen").assertExists()
+            }
+        }
+        compose.onNodeWithTag("settings.phone.screen").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.screen_observation.enabled").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, requests) }
+    }
+
     @Test fun phoneShortcutsOpenOnlyTheirPageAndNeverRequestAccess() {
         var requests = 0
         compose.setContent {

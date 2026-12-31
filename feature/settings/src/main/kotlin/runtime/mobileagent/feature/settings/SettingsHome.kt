@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -31,6 +32,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import java.text.Normalizer
 
 // Search only the built-in directory. Never index a user's prompts, credentials or status messages.
 internal enum class SettingLink(val title: Int, val hint: Int, val tag: String, val terms: Int) {
@@ -59,9 +61,13 @@ internal enum class AppearanceControl(val terms: Int) {
 
 private val featureShortcuts = setOf(SettingLink.KNOWLEDGE, SettingLink.SKILLS, SettingLink.NEWS, SettingLink.MCP)
 
-internal fun matchesSetting(query: String, vararg labels: String): Boolean {
-    val searchable = labels.joinToString(" ").lowercase().filterNot(Char::isWhitespace)
-    return query.lowercase().split(' ', '\t', '\n', '　').all { it in searchable }
+private val separators = Regex("""[\s\p{Z}\p{Pd}_./]+""")
+
+// Keep the query local. Never include configuration values, names or credentials in the index.
+private fun List<String>.matchesSetting(vararg labels: String): Boolean {
+    if (isEmpty()) return false
+    val searchable = labels.joinToString(" ") { it.lowercase().filterNot(Char::isWhitespace) }
+    return all { it in searchable }
 }
 
 @Composable
@@ -127,13 +133,17 @@ internal fun SettingsHome(
             SettingLink.BACKUP, SettingLink.FEATURES, SettingLink.ABOUT), open, Modifier.testTag("settings.directory"))
         return
     }
+    val terms = remember(query) {
+        Normalizer.normalize(query, Normalizer.Form.NFKC).lowercase()
+            .split(separators).filter { it.isNotBlank() }
+    }
     val matches = SettingLink.entries.filter {
-        matchesSetting(query, stringResource(it.title), stringResource(it.hint), stringResource(it.terms))
+        terms.matchesSetting(stringResource(it.title), stringResource(it.hint), stringResource(it.terms))
     }
     val results = if (matches.any { it in featureShortcuts }) matches - SettingLink.FEATURES else matches
     val controls = AppearanceControl.entries.filter {
         (it != AppearanceControl.NOTIFICATIONS || notificationsAvailable) &&
-            matchesSetting(query, stringResource(it.terms))
+            terms.matchesSetting(stringResource(it.terms))
     }
     if (results.isNotEmpty()) LinkGroup(results, open)
     if (controls.isNotEmpty()) appearance(controls)

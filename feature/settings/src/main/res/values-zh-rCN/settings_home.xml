@@ -11,7 +11,7 @@
     <string name="sett_agents_hint">创建智能体，为它选择模型和工具</string>
     <string name="sett_more">更多设置</string>
     <string name="sett_channel_hint">连接 Shizuku、有线 ADB 或 Root</string>
-    <string name="sett_screen_hint">管理读屏权限和点击、滑动等操作</string>
+    <string name="sett_screen_hint">管理读屏、点击控件、长按和滚动</string>
     <string name="sett_web_hint">单独配置搜索服务的 API Key</string>
     <string name="sett_prompt_hint">给所有智能体设置通用指令</string>
     <string name="sett_privacy_hint">使用统计、请求检查和诊断日志</string>
@@ -19,11 +19,11 @@
     <string name="sett_archive_hint">查看或恢复以前的对话</string>
     <string name="sett_features_hint">知识库、技能、公告和 MCP</string>
     <string name="sett_about_hint">检查更新，查看版本和开源许可</string>
-    <string name="find_models">模型密钥 密匙 令牌 地址 谷歌 provider model token endpoint base url OpenAI Gemini Google DeepSeek providers models keys API key 模型 服务商 接口 端口</string>
+    <string name="find_models">模型密钥 密匙 令牌 地址 谷歌 provider model token endpoint base url OpenAI Gemini Google DeepSeek providers models keys API key 模型 服务商 接口 端口 AI Studio Vertex Express compatible Responses chat completions API密钥</string>
     <string name="find_agents">agent assistant 创建 角色 助手 权限 agents assistants 智能体</string>
     <string name="find_channel">手机控制 通道 授权 权限 命令 配对 危险模式 USB shell channels pairing ADB Shizuku 控制通道</string>
-    <string name="find_screen">手机控制 无障碍 屏幕 观察 截图 触控 辅助 accessibility screen screenshot 读屏 辅助操作</string>
-    <string name="find_web">联网 搜索密钥 网络 网页 Brave Tavily Exa DeepSeek web search keys 联网搜索</string>
+    <string name="find_screen">手机控制 无障碍 屏幕 观察 截图 触控 辅助 accessibility screen screenshot 读屏 辅助操作 控制手机 模拟鼠标 鼠标点击 点击 长按 滚动 滑动 点按 文字输入 mouse click long press scroll tap swipe device act</string>
+    <string name="find_web">联网 搜索密钥 网络 网页 Brave Tavily Exa DeepSeek web search keys 联网搜索 API密钥</string>
     <string name="find_prompt">系统提示词 系统指令 默认 prompt system prompts</string>
     <string name="find_privacy">统计 隐私 报错 日志 调试 崩溃 debug log diagnostics privacy logs 诊断</string>
     <string name="find_backup">数据迁移 导入 导出 恢复 备份 聊天记录 zip backup backups export import</string>

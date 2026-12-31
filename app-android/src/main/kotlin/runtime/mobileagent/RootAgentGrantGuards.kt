@@ -9,7 +9,7 @@ import runtime.mobileagent.feature.agents.AgentWorkspaceUi
 internal object RootAgentGrantGuards {
     fun requireOrdinaryWorkspace(grantPort: AgentGrantPort?, workspaceId: String?) {
         if (grantPort != null && workspaceId != null && grantPort.isRootWorkspace(workspaceId)) {
-            throw IllegalArgumentException("Root 工作区权限只能通过前台 Root 目录绑定授予。")
+            throw AgentInputFailure(AgentEditorIssue.ROOT_SCOPE)
         }
     }
 

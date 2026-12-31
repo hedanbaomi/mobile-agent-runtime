@@ -20,6 +20,19 @@
     <string name="ui_choose_a_saf_or_app_workspace_dcd4edaf" formatted="false">选择工作区并授予读取或读写权限；可在下方逐项调整。</string>
     <string name="ui_choose_phone_folder_b40c3e60" formatted="false">选择手机文件夹</string>
     <string name="ui_compact_at_the_available_input_threshold_6040fd8f" formatted="false">达到可用输入容量的软阈值才压缩；未知窗口采用本地保护值。</string>
+    <string name="context_invalid_input">输入预算需为 1 到 2147483647 之间的整数。留空会采用模型可用窗口。</string>
+    <string name="context_invalid_messages">最大历史消息数需为 1 到 50000 之间的整数。</string>
+    <string name="context_invalid_turns">最大历史轮数需为 1 到 10000 之间的整数。</string>
+    <string name="context_invalid_rounds">每段模型轮上限需为 2 到 128 之间的整数。</string>
+    <string name="context_invalid_requests">每次运行模型请求上限需为 2 到 512 之间的整数。</string>
+    <string name="context_invalid_python">请输入 1 到 10000000 之间的整数。留空会禁止 Python 技能调用模型。</string>
+    <string name="context_invalid_keep">保留最近轮数需为 1 到 20 之间的整数。</string>
+    <string name="context_invalid_soft">软阈值百分比需为 50 到 95 之间的整数。</string>
+    <string name="context_invalid_target">目标压缩百分比需为不小于 20 且低于软阈值的整数。</string>
+    <string name="context_invalid_compactions">每次运行压缩次数上限需为 1 到 64 之间的整数。</string>
+    <string name="context_invalid_tools">每次运行工具调用上限需为 1 到 1000 之间的整数。</string>
+    <string name="context_invalid_time">运行准入时限需为 1 到 86400 之间的整数秒。</string>
+    <string name="context_invalid_stored">已保存的上下文设置无效，请先核对原配置。</string>
     <string name="ui_context_auto_compaction_2e8cc503" formatted="false">上下文与自动压缩</string>
     <string name="ui_current_snapshot_grant_bindings_64946389" formatted="false">当前快照授权绑定</string>
     <string name="ui_default_workspace_for_new_conversations_a2e3217d" formatted="false">新会话默认工作区</string>

@@ -31,6 +31,8 @@ HOST_FILES = (
     'app-android/src/main/kotlin/runtime/mobileagent/ChatRunInterruption.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatDisplayNotice.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatMessageProjection.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/AgentEditorIssue.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/RootAgentGrantGuards.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatHistoryReader.kt',
 )
 

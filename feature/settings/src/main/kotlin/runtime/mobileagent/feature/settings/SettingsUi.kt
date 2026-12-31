@@ -401,11 +401,11 @@ fun SettingsScreen(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
     notificationSettings: (@Composable () -> Unit)?,
     controls: List<AppearanceControl>,
 ) {
-    var languageMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
     if (controls.size > 1) DirectoryHeading(R.string.sett_appearance_language)
     Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
@@ -414,12 +414,18 @@ private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions,
             if (AppearanceControl.LANGUAGE in controls) {
                 val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
                 val preference = state.languagePreference ?: state.language
-                val languageLabel = languageChoices.firstOrNull { it.first == preference }?.second ?: preference
-                SelectorRow(if (zh) "语言" else "Language", languageLabel, { languageMenu = true }) {
-                    DropdownMenu(languageMenu, { languageMenu = false }) {
-                        languageChoices.forEach { (key, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
-                        }
+                // Changing locale recreates the Activity. On Android 8 a closing popup can
+                // retain input focus across that recreation and leave the new window without IME.
+                Text(if (zh) "语言" else "Language")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    languageChoices.forEach { (key, label) ->
+                        val selected = key == preference
+                        FilterChip(
+                            selected = selected,
+                            onClick = { if (!selected) actions.onLanguage(key) },
+                            label = { Text(label) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("settings.language.$key"),
+                        )
                     }
                 }
             }

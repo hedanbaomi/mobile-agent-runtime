@@ -5,6 +5,9 @@ package runtime.mobileagent
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -203,6 +206,34 @@ class PhoneSetupExperienceTest {
         compose.onNodeWithTag("settings.authorities").assertDoesNotExist()
         compose.onNodeWithTag("settings.open.backup").performScrollTo().performClick()
         compose.onNodeWithTag("settings.archived_conversations").assertIsDisplayed()
+    }
+
+    @Test fun changingLanguageNeedsNoPopupAndKeepsTheSearchEditable() {
+        val chosen = mutableStateOf("system")
+        val writes = mutableListOf<String>()
+        compose.setContent {
+            val locale = if (chosen.value == "zh-CN") "zh-CN" else "en-US"
+            AppLocalizedResources(locale) {
+                SettingsScreen(
+                    SettingsUiState(language = locale, languagePreference = chosen.value),
+                    SettingsActions(onLanguage = { chosen.value = it; writes += it }),
+                )
+            }
+        }
+        val query = compose.onNodeWithTag("settings.find")
+        query.performTextReplacement("language")
+        val system = compose.onNodeWithTag("settings.language.system")
+        system.performScrollTo().assertIsSelected().performClick()
+        compose.onNode(isPopup()).assertDoesNotExist()
+        val chinese = compose.onNodeWithTag("settings.language.zh-CN")
+        chinese.assertIsNotSelected().performScrollTo().performClick().assertIsSelected()
+        system.assertTextContains("跟随系统").assertIsNotSelected()
+        query.performTextReplacement("mouse")
+        compose.onNodeWithTag("settings.phone.screen").assertExists()
+        query.performTextReplacement("语言")
+        compose.onNodeWithTag("settings.language.en-US").performScrollTo().performClick().assertIsSelected()
+        system.assertTextContains("System").performScrollTo().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(listOf("zh-CN", "en-US", "system"), writes) }
     }
 
     @Test fun systemSelectionFollowsTheCurrentResourceLanguage() {

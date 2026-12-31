@@ -60,17 +60,32 @@ class FileBlobSink(private val root: java.io.File) : BlobSink {
     }
 
     private fun inventory(): Pair<Set<String>, Long> = state.inventory ?: run {
-        val files = root.listFiles().orEmpty().flatMap { if (it.isDirectory) it.listFiles().orEmpty().toList() else listOf(it) }
-            .filter { it.isFile }
-        (files.filter { validHash(it.name) && it.parentFile.name == it.name.take(2) }.map { it.name }.toSet() to
-            files.sumOf { it.length() }).also { state.inventory = it }
+        // The quota counts every file. Keep the existing parent name and hash checks for the blob set.
+        // Count both in one pass, without staging the entire file list under the storage lock.
+        var bytes = 0L
+        val hashes = buildSet<String> {
+            fun account(file: java.io.File) {
+                if (!file.isFile) return
+                bytes += file.length()
+                val name = file.name
+                if (validHash(name) && file.parentFile.name == name.take(2)) add(name)
+            }
+            for (entry in root.listFiles().orEmpty()) {
+                if (entry.isDirectory) {
+                    for (file in entry.listFiles().orEmpty()) account(file)
+                } else {
+                    account(entry)
+                }
+            }
+        }
+        (hashes to bytes).also { state.inventory = it }
     }
 
     override fun removeTemporaryFiles(): Long = withStorageLock {
         var reclaimed = 0L
-        root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[0-9a-f]{2}")) }.forEach { dir ->
+        root.listFiles().orEmpty().filter { it.isDirectory && CasNames.shard.matches(it.name) }.forEach { dir ->
             dir.listFiles().orEmpty().filter {
-                it.isFile && it.name.matches(Regex("[0-9a-f]{64}-[0-9]+\\.tmp")) && it.name.startsWith(dir.name)
+                it.isFile && CasNames.temporary.matches(it.name) && it.name.startsWith(dir.name)
             }.forEach { val bytes = it.length(); if (it.delete()) reclaimed += bytes }
         }
         state.inventory = null
@@ -135,7 +150,13 @@ class FileBlobSink(private val root: java.io.File) : BlobSink {
     companion object { private val states = java.util.concurrent.ConcurrentHashMap<String, State>() }
 }
 
-private fun validHash(value: String): Boolean = value.matches(Regex("[0-9a-f]{64}"))
+private object CasNames {
+    val blob = Regex("[0-9a-f]{64}")
+    val shard = Regex("[0-9a-f]{2}")
+    val temporary = Regex("[0-9a-f]{64}-[0-9]+\\.tmp")
+}
+
+private fun validHash(value: String): Boolean = CasNames.blob.matches(value)
 
 private fun protection(counts: MutableMap<String, Int>, hash: String, lock: ((() -> Unit) -> Unit)): AutoCloseable {
     require(validHash(hash))

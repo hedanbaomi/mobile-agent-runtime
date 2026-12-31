@@ -36,6 +36,77 @@ class RetrievalBudgetTest {
 
 class FileBlobSinkTest {
     @Test
+    fun inventoryCountsUnknownFilesButOnlyReturnsHashesUnderMatchingParents(@TempDir tmp: Path) {
+        val sink = FileBlobSink(tmp.toFile())
+        val other = FileBlobSink(tmp.resolve(".").toFile())
+        val shard = tmp.resolve("aa").toFile().also { it.mkdirs() }
+        val canonical = "a".repeat(64)
+        val misplaced = "b".repeat(64)
+        val payload = "local synthetic payload".toByteArray()
+        tmp.resolve("note").writeBytes(ByteArray(3))
+        shard.resolve(canonical).writeBytes(ByteArray(5))
+        shard.resolve(misplaced).writeBytes(ByteArray(7))
+        shard.resolve("aa" + "B".repeat(62)).writeBytes(ByteArray(11))
+        shard.resolve("a".repeat(63)).writeBytes(ByteArray(13))
+        shard.resolve("$canonical-456.tmp").writeBytes(ByteArray(17))
+        shard.resolve("$misplaced-789.tmp").writeBytes(ByteArray(19))
+        val nested = shard.resolve("ignored").also { it.mkdirs() }
+        nested.resolve("nested").writeBytes(ByteArray(23))
+
+        val initial = sink.storedHashes()
+        assertEquals(setOf(canonical), initial)
+        assertEquals(75L, other.allocatedBytes())
+        val added = other.put(payload, "text/plain")
+        assertEquals(setOf(canonical, added.sha256), sink.storedHashes())
+        assertEquals(75L + payload.size, sink.allocatedBytes())
+        assertEquals(setOf(canonical), initial)
+        assertEquals(17L, other.removeTemporaryFiles())
+        assertEquals(58L + payload.size, sink.allocatedBytes())
+        assertTrue(shard.resolve("$misplaced-789.tmp").isFile)
+        assertTrue(sink.remove(added.sha256))
+        assertEquals(setOf(canonical), other.storedHashes())
+        assertEquals(58L, other.allocatedBytes())
+    }
+
+    @Test
+    fun scanMatchesPreviousDepthAndParentRulesEvenForAnUnusualRootName(@TempDir tmp: Path) {
+        val root = tmp.resolve("aa").toFile().also { it.mkdirs() }
+        // The inventory has always matched the immediate parent name, including at the root.
+        val direct = "a".repeat(64)
+        root.resolve(direct).writeBytes(ByteArray(5))
+        val nested = root.resolve("00").also { it.mkdirs() }
+        nested.resolve("0".repeat(64)).writeBytes(ByteArray(7))
+        nested.resolve("0".repeat(65)).writeBytes(ByteArray(11))
+        nested.resolve("00" + "x".repeat(62)).writeBytes(ByteArray(13))
+        val sink = FileBlobSink(root)
+        assertEquals(setOf(direct, "0".repeat(64)), sink.storedHashes())
+        assertEquals(36L, sink.allocatedBytes())
+    }
+
+    @Test
+    fun emptyAndMultiShardInventoriesMatchByteCountsAcrossHandles(@TempDir tmp: Path) {
+        val root = tmp.resolve("cas").toFile()
+        val sink = FileBlobSink(root)
+        val reader = FileBlobSink(root)
+        assertTrue(reader.storedHashes().isEmpty())
+        assertEquals(0L, sink.allocatedBytes())
+        val hashes = linkedSetOf<String>()
+        var total = 0L
+        for (i in 1..64) {
+            val bytes = ByteArray(i) { i.toByte() }
+            val written = sink.put(bytes, "application/octet-stream")
+            total += i
+            hashes += written.sha256
+        }
+        assertTrue(hashes.map { it.take(2) }.distinct().size > 1)
+        assertEquals(total, reader.allocatedBytes())
+        assertEquals(hashes, reader.storedHashes())
+        assertEquals(hashes.first(), reader.put(byteArrayOf(1), "application/octet-stream").sha256)
+        assertEquals(total, sink.allocatedBytes())
+        assertEquals(hashes, sink.storedHashes())
+    }
+
+    @Test
     fun handlesShareIdempotentLeasesAndRejectInvalidHashes(@TempDir tmp: Path) {
         val first = FileBlobSink(tmp.toFile())
         val second = FileBlobSink(tmp.resolve(".").toFile())

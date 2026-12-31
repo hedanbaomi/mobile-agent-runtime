@@ -1,0 +1,14 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="search_saving">正在本机保存密钥…</string>
+    <string name="search_saved">密钥已保存，搜索服务已启用。还需为要联网的智能体开启搜索权限。</string>
+    <string name="search_changed">搜索配置有变化，请确认服务商后再保存。</string>
+    <string name="search_invalid">请只粘贴 API Key，检查是否夹有空格或换行。</string>
+    <string name="search_failed">密钥未能保存。请检查设备存储空间后重试。</string>
+    <string name="search_provider_label">搜索服务商</string>
+    <string name="search_select">请选择</string>
+    <string name="search_enable">启用搜索服务</string>
+    <string name="search_configured">%1$s 密钥已保存。搜索结果不可信，应用不会自动打开网页。</string>
+    <string name="search_unconfigured">尚未配置 %1$s 密钥。请在上方粘贴密钥并保存。</string>
+</resources>

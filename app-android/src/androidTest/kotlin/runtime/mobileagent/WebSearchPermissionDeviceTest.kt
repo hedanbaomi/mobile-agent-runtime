@@ -5,7 +5,12 @@ package runtime.mobileagent
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.ViewModelStore
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import runtime.mobileagent.feature.settings.SearchSaveFeedback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +26,63 @@ import runtime.mobileagent.skills.ToolResult
 
 /** Tests host authorization against real SQLite/Keystore without dispatching a search request. */
 class WebSearchPermissionDeviceTest {
+    @Test fun searchSaveIsSingleFlightAndStaleRevisionsCannotRestoreARevokedKey() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        app.ensureHostInitialized()
+        val container = app.container
+        val settings = container.settings
+        val provider = WebSearchProvider.EXA
+        val previous = settings.webSearchProvider() ?: WebSearchProvider.BRAVE
+        org.junit.Assume.assumeTrue(settings.webSearchSecretRef(provider) == null)
+        val owner = ViewModelStore()
+        try {
+            settings.selectWebSearchProvider(provider)
+            val revision = settings.webSearchRevision()
+            val vm = withContext(Dispatchers.Main) {
+                SettingsViewModel(app).also { owner.put("settings", it); it.refreshRuntimeFacts() }
+            }
+            withTimeout(15_000) {
+                withContext(Dispatchers.Main) {
+                    while (!vm.uiState(0).searchReady) delay(20)
+                    vm.saveWebSearch(provider.id, "test-only-search-value")
+                    assertEquals(SearchSaveFeedback.SAVING, vm.uiState(0).searchSaveFeedback)
+                    vm.saveWebSearch(provider.id, "another-test-only-value")
+                    while (vm.uiState(0).searchSaveFeedback == SearchSaveFeedback.SAVING ||
+                        !vm.uiState(0).searchReady) delay(20)
+                    assertEquals(SearchSaveFeedback.SAVED, vm.uiState(0).searchSaveFeedback)
+                    assertTrue(vm.uiState(0).webSearchEnabled)
+                }
+            }
+            assertEquals(revision + 1, settings.webSearchRevision())
+            val beforeRevocation = settings.webSearchRevision()
+            val ref = checkNotNull(settings.webSearchSecretRef(provider))
+            settings.setWebSearch(null, false, provider)
+            container.secrets.inventory().retireIfUnreferenced(ref)
+            assertEquals(SearchSaveFeedback.CHANGED,
+                saveSearchKey(container, provider, beforeRevocation, "ignored-test-only-value"))
+            assertTrue(settings.webSearchSecretRef(provider) == null)
+        } finally {
+            withContext(Dispatchers.Main) { owner.clear() }
+            val ref = settings.webSearchSecretRef(provider)
+            settings.setWebSearch(null, false, provider)
+            if (ref != null) container.secrets.inventory().retireIfUnreferenced(ref)
+            settings.selectWebSearchProvider(previous)
+        }
+    }
+
+    @Test fun rejectedBindingRollsBackTheNewEncryptedRow() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        app.ensureHostInitialized()
+        val store = app.container.secrets
+        val ref = "search:exa:rollback:${UUID.randomUUID()}"
+        val input = "test-only-value".toCharArray()
+        val rejection = IllegalStateException("changed selection")
+        val failure = runCatching { store.putAndBind(ref, input) { throw rejection } }.exceptionOrNull()
+        assertTrue(failure === rejection)
+        assertTrue(input.all { it.code == 0 })
+        assertTrue(store.inventory().status(ref) == null)
+    }
+
     @Test fun staleProviderCallbacksCannotSaveDisableOrDeleteAnotherServicesKey() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as MobileAgentApp

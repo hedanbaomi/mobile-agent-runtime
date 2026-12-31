@@ -9,6 +9,20 @@ import androidx.compose.runtime.setValue
 
 /** In-memory only. No Bundle, saved state, data-class stringification or cross-provider reuse. */
 class SettingsEditDrafts {
+    private val write = mutableStateOf(false)
+    val writing: androidx.compose.runtime.State<Boolean> get() = write
+
+    /** Call on Main before dispatch, so even a back press in the same frame sees the write. */
+    fun beginWrite(): Boolean {
+        if (write.value) return false
+        write.value = true
+        return true
+    }
+
+    fun endWrite() {
+        write.value = false
+    }
+
     private var searchOwner by mutableStateOf<String?>(null)
     private var searchText by mutableStateOf("")
     private var editedPrompt by mutableStateOf<String?>(null)

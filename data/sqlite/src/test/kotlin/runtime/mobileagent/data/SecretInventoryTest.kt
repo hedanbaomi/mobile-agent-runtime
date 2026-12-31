@@ -17,6 +17,37 @@ import runtime.mobileagent.domain.SecretStatus
 
 class SecretInventoryTest {
     @Test
+    fun concurrentPublicationCannotAppearBetweenReferenceScanAndRetirement() {
+        JdbcSqlConnection().use { connection ->
+            Migrations.apply(connection)
+            val inventory = SecretInventory(connection)
+            inventory.putActive("unused", byteArrayOf(1))
+            var locked = false
+            var performedScan = false
+            var performedUpdate = false
+            val observed = object : SqlConnection by connection {
+                override fun <T> transaction(block: () -> T): T = connection.transaction {
+                    locked = true
+                    try { block() } finally { locked = false }
+                }
+                override fun query(sql: String, args: List<Any?>): List<SqlRow> {
+                    assertTrue(locked, "Reference scan and candidate list must share the writer transaction")
+                    performedScan = true
+                    return connection.query(sql, args)
+                }
+                override fun execute(sql: String, args: List<Any?>) {
+                    assertTrue(locked && performedScan)
+                    performedUpdate = true
+                    connection.execute(sql, args)
+                }
+            }
+            SecretInventory(observed).collectOrphans()
+            assertTrue(performedUpdate)
+            assertEquals(SecretStatus.ORPHANED, inventory.status("unused"))
+        }
+    }
+
+    @Test
     fun unreferencedSecretIsRetiredThenDeleted() {
         val db = JdbcSqlConnection()
         Migrations.apply(db)

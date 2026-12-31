@@ -5,6 +5,8 @@ package runtime.mobileagent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -21,12 +23,58 @@ import runtime.mobileagent.feature.agents.AgentEditorUi
 import runtime.mobileagent.feature.agents.AgentsActions
 import runtime.mobileagent.feature.agents.AgentsScreen
 import runtime.mobileagent.feature.agents.AgentsUiState
+import runtime.mobileagent.feature.settings.SearchSaveFeedback
 import runtime.mobileagent.feature.settings.SettingsActions
 import runtime.mobileagent.feature.settings.SettingsScreen
 import runtime.mobileagent.feature.settings.SettingsUiState
 
 class WebSearchConfigurationUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test fun reselectingTheSameProviderPreservesTheDraftAndBusyPreventsDoubleSave() {
+        val state = mutableStateOf(SettingsUiState())
+        var selections = 0
+        val drafts = runtime.mobileagent.feature.settings.SettingsEditDrafts()
+        lateinit var shell: runtime.mobileagent.ui.ShellDraftState
+        val route = runtime.mobileagent.ui.AppRoutes.SETTINGS
+        compose.setContent {
+            shell = runtime.mobileagent.ui.rememberShellDraftState()
+            runtime.mobileagent.ui.WatchSettingsWrite(shell, drafts)
+            SettingsScreen(
+                state.value, SettingsActions(onWebSearchProvider = { selections++ }),
+                drafts = drafts, onDraftChanged = { dirty, close -> shell.register(route, dirty, close, route) },
+                onRequestClose = { shell.requestClose(route) },
+            )
+        }
+        compose.onNodeWithTag("settings.open.search").performScrollTo().performClick()
+        val field = compose.onNodeWithTag("settings.web_search.key")
+        val save = compose.onNodeWithTag("settings.web_search.save")
+        field.performScrollTo().performTextInput("test-only")
+        compose.onNodeWithText("Brave").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.web_search.provider.brave").performClick()
+        save.assertIsEnabled()
+        compose.runOnIdle {
+            assertEquals(0, selections)
+            assertEquals(true, drafts.beginWrite())
+            assertFalse(drafts.beginWrite())
+            state.value = state.value.copy(searchSaveFeedback = SearchSaveFeedback.SAVING)
+            shell.requestClose(route)
+            shell.requestRoute(runtime.mobileagent.ui.AppRoutes.CHAT, route) { error("left while saving") }
+            assertFalse(shell.unsavedDialog)
+        }
+        field.assertIsNotEnabled()
+        save.assertIsNotEnabled()
+        compose.onNodeWithTag("settings.web_search.feedback").assertExists()
+        compose.runOnIdle {
+            state.value = state.value.copy(searchSaveFeedback = SearchSaveFeedback.FAILED)
+            drafts.endWrite()
+            shell.requestClose(route)
+            assertEquals(true, shell.unsavedDialog)
+            shell.keepEditing()
+        }
+        field.assertIsEnabled()
+        save.assertIsEnabled()
+    }
 
     @Test fun changingProviderClearsUnsavedKeyAndSavesOnlyTheSelectedService() {
         val state = mutableStateOf(SettingsUiState())

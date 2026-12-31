@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import runtime.mobileagent.domain.DangerousMode
 
@@ -212,6 +211,8 @@ data class SettingsUiState(
     /** Read-only projections. The tool broker always checks admission again on dispatch. */
     val screenActionsSupported: Boolean = true,
     val screenActionChannelReady: Boolean = false,
+    val searchSaveFeedback: SearchSaveFeedback = SearchSaveFeedback.NONE,
+    val searchReady: Boolean = true,
 )
 
 data class SettingsActions(
@@ -323,7 +324,7 @@ fun SettingsScreen(
         }
     })
     val close = remember { { latestClose() } }
-    val back = onRequestClose ?: close
+    val back: () -> Unit = { if (!drafts.writing.value) (onRequestClose ?: close)() }
     LaunchedEffect(phoneShortcut != null) {
         if (phoneShortcut != null) {
             drafts.clear()
@@ -383,7 +384,7 @@ fun SettingsScreen(
                     page = SettingsSection.CHANNEL
                 }
             }
-            SettingsSection.SEARCH -> SearchSettings(state, actions, zh, apiKey) {
+            SettingsSection.SEARCH -> SearchSettings(state, actions, apiKey) {
                 drafts.changeKey(state.webSearchProviderId, it)
             }
             SettingsSection.PROMPT -> PromptSettings(state, actions, draftPrompt) {
@@ -426,60 +427,6 @@ private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions,
                 }
             }
             notificationSettings?.invoke()
-        }
-    }
-}
-
-@Composable
-private fun SearchSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
-    apiKey: String, editKey: (String) -> Unit) {
-    Card(Modifier.fillMaxWidth().testTag("settings.web_search")) {
-        var providerMenu by remember { mutableStateOf(false) }
-        val providerName = WebSearchProvider.fromId(state.webSearchProviderId)?.displayName.orEmpty()
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SelectorRow(if (zh) "搜索服务商" else "Search provider", providerName.ifBlank { if (zh) "请选择" else "Select" }, { providerMenu = true }) {
-                DropdownMenu(providerMenu, { providerMenu = false }) {
-                    WebSearchProvider.entries.forEach { provider ->
-                        DropdownMenuItem(text = { Text(provider.displayName) }, onClick = {
-                            providerMenu = false; editKey(""); actions.onWebSearchProvider(provider.id)
-                        }, modifier = Modifier.testTag("settings.web_search.provider.${provider.id}"))
-                    }
-                }
-            }
-            Text(
-                stringResource(R.string.sett_search_key_help),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (state.webSearchProviderId == WebSearchProvider.DEEPSEEK.id) {
-                Text(stringResource(R.string.sett_search_deepseek_help), style = MaterialTheme.typography.bodySmall)
-            }
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = editKey,
-                modifier = Modifier.fillMaxWidth().testTag("settings.web_search.key"),
-                label = { Text("$providerName API Key") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-            )
-            ActionRow {
-                Button(onClick = { actions.onSaveWebSearch(state.webSearchProviderId, apiKey) }, enabled = apiKey.isNotBlank()) {
-                    Text(stringResource(R.string.sett_search_save_enable))
-                }
-                if (state.webSearchConfigured) {
-                    OutlinedButton(onClick = { actions.onClearWebSearch(state.webSearchProviderId) }) { Text(stringResource(R.string.sett_search_remove_key)) }
-                }
-            }
-            SettingSwitch(
-                if (zh) "启用搜索服务" else "Enable search service",
-                state.webSearchEnabled,
-                { actions.onWebSearchEnabled(state.webSearchProviderId, it) },
-            )
-            Text(
-                if (zh) "${providerName}：${if (state.webSearchConfigured) "密钥已保存" else "未配置密钥"}。搜索结果不可信，应用不会自动打开网页。"
-                else "$providerName: ${if (state.webSearchConfigured) "key saved" else "no key"}. Results are untrusted; pages are not opened automatically.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (state.webSearchState.isNotBlank()) Text(state.webSearchState, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -1286,7 +1233,7 @@ private fun ProviderLifecycleBlock(
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun ActionRow(content: @Composable () -> Unit) {
+internal fun ActionRow(content: @Composable () -> Unit) {
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1379,7 +1326,7 @@ private fun formatDiagnosticBytes(bytes: Long): String = when {
 }
 
 @Composable
-private fun SelectorRow(
+internal fun SelectorRow(
     label: String,
     value: String,
     onOpen: () -> Unit,

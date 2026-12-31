@@ -35,9 +35,22 @@ class AndroidSecretStore(
     }
 
     fun put(ref: String, secret: CharArray) {
+        SecretInventory(db).putActive(ref, seal(secret))
+    }
+
+    /** The new secret and its owner become visible together. A rejected binding rolls both back. */
+    fun putAndBind(ref: String, secret: CharArray, bind: () -> Unit) {
+        val ciphertext = seal(secret)
+        db.transaction {
+            SecretInventory(db).putActive(ref, ciphertext)
+            bind()
+        }
+    }
+
+    private fun seal(secret: CharArray): ByteArray {
         val bytes = String(secret).toByteArray(Charsets.UTF_8)
         try {
-            SecretInventory(db).putActive(ref, encrypt(bytes))
+            return encrypt(bytes)
         } finally {
             bytes.fill(0)
             secret.fill('\u0000')
@@ -46,10 +59,11 @@ class AndroidSecretStore(
 
     fun inventory(): SecretInventory = SecretInventory(db)
 
-    private fun key(): SecretKey {
+    // A first-run save can now overlap another screen opening the same alias.
+    private fun key(): SecretKey = synchronized(keyCreationLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = ks.getKey(keyAlias, null) as? SecretKey
-        if (existing != null) return existing
+        if (existing != null) return@synchronized existing
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -58,7 +72,7 @@ class AndroidSecretStore(
                 .setRandomizedEncryptionRequired(true)
                 .build(),
         )
-        return gen.generateKey()
+        gen.generateKey()
     }
 
     private fun encrypt(plain: ByteArray): ByteArray {
@@ -78,6 +92,7 @@ class AndroidSecretStore(
     }
 
     companion object {
+        private val keyCreationLock = Any()
         private const val KEY_ALIAS = "runtime.mobileagent.secrets"
     }
 }

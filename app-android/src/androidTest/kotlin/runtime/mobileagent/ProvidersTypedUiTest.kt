@@ -50,17 +50,19 @@ class ProvidersTypedUiTest {
     @Test
     fun googleFormatsFillOfficialEndpointsAndExplainOAuthInBothLanguages() {
         val uiState = mutableStateOf(state(ProviderProbeUiState()).copy(editorOpen = true, language = "en-US",
-            draft = ProviderDraft(name = "Google", apiKey = "synthetic-unsaved-key")))
+            draft = ProviderDraft(name = "Google")))
         compose.setContent {
             runtime.mobileagent.ui.AppLocalizedResources(uiState.value.language) {
                 MaterialTheme { ProvidersScreen(state = uiState.value,
                     actions = ProvidersActions(onDraftChange = { uiState.value = uiState.value.copy(draft = it) })) }
             }
         }
-        for ((format, base) in listOf(
-            "GOOGLE_AI_STUDIO" to "https://generativelanguage.googleapis.com/v1beta",
-            "GOOGLE_VERTEX_EXPRESS" to "https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/publishers/google",
-        )) {
+        val studio = "GOOGLE_AI_STUDIO" to "https://generativelanguage.googleapis.com/v1beta"
+        val express = "GOOGLE_VERTEX_EXPRESS" to "https://aiplatform.googleapis.com/v1/publishers/google"
+        for ((format, base) in listOf(studio, express, studio, express)) {
+            compose.runOnIdle {
+                uiState.value = uiState.value.copy(draft = uiState.value.draft.copy(apiKey = "synthetic-unsaved-key"))
+            }
             compose.onNodeWithTag("provider.apiFormat").performScrollTo().performClick()
             compose.onNodeWithTag("provider.apiFormat.$format").performClick()
             compose.runOnIdle {
@@ -69,13 +71,29 @@ class ProvidersTypedUiTest {
                 assertEquals("", uiState.value.draft.apiKey)
             }
         }
+        compose.onNodeWithText("No project ID is required", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("API key", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         compose.runOnIdle { uiState.value = uiState.value.copy(language = "zh-CN") }
+        compose.onNodeWithText("无需填写项目 ID", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("API 密钥", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        val custom = ProviderDraft(
+            name = "Google",
+            apiFormat = express.first,
+            baseUrl = "https://aiplatform.googleapis.com/v1/projects/fixture/locations/global/publishers/google",
+            apiKey = "synthetic-express-key",
+            modelId = "google/gemini-fixture",
+        )
+        compose.runOnIdle { uiState.value = uiState.value.copy(draft = custom) }
+        compose.onNodeWithTag("provider.apiFormat").performScrollTo().performClick()
+        compose.onNodeWithTag("provider.apiFormat.GOOGLE_VERTEX_EXPRESS").performClick()
+        compose.runOnIdle { assertEquals(custom, uiState.value.draft) }
         compose.runOnIdle { uiState.value = uiState.value.copy(draft = uiState.value.draft.copy(baseUrl = "https://custom.example.invalid/v1beta")) }
         compose.onNodeWithTag("provider.apiFormat").performScrollTo().performClick()
         compose.onNodeWithTag("provider.apiFormat.GOOGLE_AI_STUDIO").performClick()
-        compose.runOnIdle { assertEquals("https://custom.example.invalid/v1beta", uiState.value.draft.baseUrl) }
+        compose.runOnIdle {
+            assertEquals("https://custom.example.invalid/v1beta", uiState.value.draft.baseUrl)
+            assertEquals("", uiState.value.draft.apiKey)
+        }
     }
 
     @Test

@@ -291,6 +291,7 @@ class ToolBroker(
             val value = Calculator.eval(args.string("expression"))
             """{"value":$value}"""
         }
+        TimeConvert.spec.name -> TimeConvert.execute(args)
         "random_number" -> {
             val min = args.getValue("min").jsonPrimitive.intOrNull!!
             val max = args.getValue("max").jsonPrimitive.intOrNull!!
@@ -391,7 +392,7 @@ object BuiltinTools {
         sideEffect = false,
     )
 
-    val all = listOf(knowledgeSearch, readDocument, calculator, randomNumber, diceRoll, httpRequest)
+    val all = listOf(knowledgeSearch, readDocument, calculator, randomNumber, diceRoll, httpRequest, TimeConvert.spec)
     val byName = all.associateBy { it.name }
 }
 

@@ -25,6 +25,24 @@ class GuidedSetupJourneyDeviceTest {
         return compose.onNodeWithTag(tag).assertIsDisplayed()
     }
 
+    // The platform IME can move the button after Compose reports idle. Wait for stable
+    // window coordinates, then perform one physical click, never a second submission.
+    private fun clickAfterTyping(tag: String) {
+        val button = await(tag).assertIsEnabled()
+        var bounds = button.fetchSemanticsNode().boundsInWindow
+        var stableSince = android.os.SystemClock.uptimeMillis()
+        compose.waitUntil(5_000) {
+            val current = button.fetchSemanticsNode().boundsInWindow
+            val now = android.os.SystemClock.uptimeMillis()
+            if (bounds != current) {
+                bounds = current
+                stableSince = now
+            }
+            !current.isEmpty && now - stableSince >= 250
+        }
+        button.assertIsDisplayed().assertIsEnabled().performClick()
+    }
+
     private fun fill(tag: String, value: String) {
         compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(value)
     }
@@ -103,12 +121,21 @@ class GuidedSetupJourneyDeviceTest {
             compose.onNodeWithTag("agents.model.chat").performScrollTo().performClick()
             compose.onNodeWithText("conversation-fixture", substring = true).performClick()
             fill("agents.editor.prompt", "Reply briefly.")
-            await("agents.editor.save").performClick()
+            clickAfterTyping("agents.editor.save")
             compose.activityRule.scenario.recreate()
-            await("conversation.composer.input").performTextInput("First local question")
+            val input = try {
+                await("conversation.composer.input")
+            } catch (timeout: ComposeTimeoutException) {
+                throw AssertionError(
+                    "Setup did not reach chat. Saved agents=${container.agents.listOverviews().size}, " +
+                        "editor visible=${displayed("agents.editor.page")}, list visible=${displayed("agents.screen")}",
+                    timeout,
+                )
+            }
+            input.performTextInput("First local question")
             assertEquals("Local assistant", container.agents.listOverviews().single().name)
             assertTrue(server.requests.isEmpty())
-            await("conversation.composer.send").assertIsEnabled().performClick()
+            clickAfterTyping("conversation.composer.send")
             compose.waitUntil(25_000) {
                 compose.onAllNodesWithText("fixture reply", substring = true).fetchSemanticsNodes().isNotEmpty() &&
                     displayed("conversation.composer.send")

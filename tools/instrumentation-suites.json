@@ -146,6 +146,7 @@
       "runtime.mobileagent.LocaleReactiveStatusUiTest",
       "runtime.mobileagent.McpModelPrivacyTest",
       "runtime.mobileagent.McpSelectionUiTest",
+      "runtime.mobileagent.ModelServiceFinderUiTest",
       "runtime.mobileagent.NavigationScopeTest",
       "runtime.mobileagent.OfficePunctuationEmbeddingDeviceTest",
       "runtime.mobileagent.PdfParserMemoryDeviceTest",

@@ -3,6 +3,7 @@
 
 package runtime.mobileagent.feature.providers
 
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 
 import runtime.mobileagent.domain.BudgetValidationError
@@ -13,7 +14,7 @@ import runtime.mobileagent.domain.contextWindowTargetMatches
 import runtime.mobileagent.domain.validateBudgetSelection
 import runtime.mobileagent.domain.OutputLimitMode
 import runtime.mobileagent.domain.advancedOutputLimitOverride
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
@@ -32,11 +33,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -73,7 +75,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import runtime.mobileagent.provider.CapabilityCheck
 import runtime.mobileagent.provider.CapabilityCheckStatus
 import runtime.mobileagent.provider.ProviderConnectionErrorCode
@@ -375,6 +376,8 @@ data class ProvidersUiState(
     val mcpReason: String = "MCP 适配器报告已配置端点后，MCP 设置才可用。",
     /** The configuration entry is available even when no MCP endpoint is configured. */
     val mcpEntryEnabled: Boolean = false,
+    /** Model IDs are for display only. The currently selected provider still owns [models]. */
+    val modelIdsByProvider: Map<String, List<String>> = emptyMap(),
     val editorError: String? = null,
     val deleteModelCount: Int = 0,
     val deleteSnapshotCount: Int = 0,
@@ -526,9 +529,24 @@ private fun ProviderListPane(
         } else if (state.providers.isEmpty()) {
             EmptyProviderState(zh)
         } else {
-            LazyColumn(modifier = Modifier.heightIn(max = 340.dp).padding(top = 12.dp)) {
-                items(state.providers, key = { it.id }) { provider ->
-                    ProviderCard(provider, provider.id == state.selectedProviderId, zh) { actions.onSelectProvider(provider.id) }
+            val list = rememberProviderList(state.providers, state.selectedProviderId)
+            // Keep small setups compact. Four cards no longer fit in the 340 dp pane.
+            if (state.providers.size >= 4) {
+                ProviderFinder(state.providers, state.modelIdsByProvider, state.selectedProviderId,
+                    formatLabel = { providerApiFormatLabel(it, zh) },
+                ) { providerId ->
+                    val index = state.providers.indexOfFirst { it.id == providerId }
+                    if (index >= 0) {
+                        list.requestScrollToItem(index)
+                        if (providerId != state.selectedProviderId) actions.onSelectProvider(providerId)
+                    }
+                }
+            }
+            LazyColumn(state = list, modifier = Modifier.heightIn(max = 340.dp).padding(top = 12.dp)) {
+                itemsIndexed(state.providers, key = { _, provider -> provider.id }) { index, provider ->
+                    ProviderCard(provider, provider.id == state.selectedProviderId, zh,
+                        ordinal = (index + 1).takeIf { state.providers.size >= 4 },
+                    ) { actions.onSelectProvider(provider.id) }
                 }
             }
         }
@@ -545,8 +563,9 @@ private fun EmptyProviderState(zh: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProviderCard(provider: ProviderCardUi, selected: Boolean, zh: Boolean, onClick: () -> Unit) {
+private fun ProviderCard(provider: ProviderCardUi, selected: Boolean, zh: Boolean, ordinal: Int?, onClick: () -> Unit) {
     val statusColor = when {
         provider.status.equals("ready", true) || provider.status.equals("connected", true) -> MaterialTheme.colorScheme.tertiary
         provider.status.contains("error", true) || provider.status.contains("fail", true) -> MaterialTheme.colorScheme.error
@@ -554,13 +573,24 @@ private fun ProviderCard(provider: ProviderCardUi, selected: Boolean, zh: Boolea
     }
     Column(Modifier.fillMaxWidth()) {
         Column(
-            Modifier.fillMaxWidth().heightIn(min = 96.dp).clickable(onClick = onClick)
+            Modifier.fillMaxWidth().heightIn(min = 96.dp)
+                .selectable(selected, role = Role.RadioButton, onClick = onClick)
                 .testTag("providers.row.${provider.id}")
                 .padding(horizontal = 4.dp, vertical = 14.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (ordinal != null) Text(
+                    stringResource(R.string.provider_find_number, ordinal), modifier = Modifier.padding(end = 6.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(provider.name, style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (selected && ordinal != null) {
+                    Icon(
+                        Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp).size(20.dp),
+                    )
+                }
                 if (provider.status.isNotBlank()) {
                     Text(provider.status, style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold, color = statusColor)
@@ -570,13 +600,18 @@ private fun ProviderCard(provider: ProviderCardUi, selected: Boolean, zh: Boolea
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp))
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
-                Text(provider.modelCount.toString(), fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                Text(stringResource(R.string.ui_models_c9b1f445), style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 2.dp))
-                Spacer(Modifier.weight(1f))
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val unit = pluralStringResource(R.plurals.provider_model_unit, provider.modelCount).trim()
+                Text(
+                    stringResource(R.string.provider_model_total, provider.modelCount, unit),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
                 Text(if (provider.secretConfigured) { if (zh) "密钥已配置" else "Key configured" }
                     else { if (zh) "未配置密钥" else "No key" },
                     style = MaterialTheme.typography.labelSmall,

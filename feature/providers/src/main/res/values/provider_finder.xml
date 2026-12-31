@@ -1,0 +1,17 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_find_open">Find a provider</string>
+    <string name="provider_find_title">Search providers</string>
+    <string name="provider_find_query">Search</string>
+    <string name="provider_find_hint">Name, model ID, domain or API format</string>
+    <string name="provider_find_clear">Clear</string>
+    <string name="provider_find_empty">No matching providers. Try a different name, model ID or domain.</string>
+    <string name="provider_find_current">Current provider</string>
+    <string name="provider_find_number">#%1$d</string>
+    <string name="provider_model_total">%1$d %2$s</string>
+    <plurals name="provider_model_unit">
+        <item quantity="one">model</item>
+        <item quantity="other">@string/ui_models_c9b1f445</item>
+    </plurals>
+</resources>

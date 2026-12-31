@@ -11,11 +11,16 @@ import runtime.mobileagent.feature.chat.ChatPendingImageUi
 import runtime.mobileagent.feature.chat.ChatUiState
 
 /** In-memory picker bytes and their truthful, conversation-scoped composer projection. */
-internal class ChatImageDraft(private val state: MutableState<ChatUiState>) {
+internal class ChatImageDraft(
+    private val state: MutableState<ChatUiState>,
+    private val onSelectionChanged: () -> Unit = {},
+) {
     class Pending(val upload: ChatImageUpload, val ui: ChatPendingImageUi)
     private var draft: Pair<String?, List<Pending>>? = null
         set(value) {
-            field = value?.takeIf { it.second.isNotEmpty() }
+            val next = value?.takeIf { it.second.isNotEmpty() }
+            if (field != next) onSelectionChanged()
+            field = next
             state.value = state.value.copy(pendingImages = selected().map { it.ui })
         }
 

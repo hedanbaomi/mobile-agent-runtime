@@ -108,10 +108,10 @@ class ChatViewModel internal constructor(
         },
     )
     val locator = mutableStateOf<EvidenceLocator?>(null)
-    val unknownRetry = mutableStateOf<String?>(null)
+    internal val unknownRetry = mutableStateOf<ChatUnknownRetry?>(null)
     private val citations = linkedMapOf<String, Pair<Citation, String>>()
     private var selectedImage: Pair<String, ByteArray>? = null
-    private val imageDraft = ChatImageDraft(state)
+    private val imageDraft = ChatImageDraft(state) { unknownRetry.value = null }
     private val requestPreviews = ChatRequestPreviews()
     private var readGeneration = 0L
     private var inputRevision = 0L
@@ -143,9 +143,8 @@ class ChatViewModel internal constructor(
     private fun draftFailure(owner: runtime.mobileagent.data.ChatDraftOwner, failure: Exception) {
         viewModelScope.launch { if (draftOwner() == owner) fail(failure) }
     }
-    private fun saveDraft() {
+    private fun saveDraft(body: String = state.value.input) {
         val owner = draftOwner()
-        val body = state.value.input
         draftCache[owner] = body
         container.chatDraftPersistence.stage(owner, body) { draftFailure(owner, it) }
     }
@@ -430,16 +429,17 @@ class ChatViewModel internal constructor(
         selectCommittedSession(id)
     }
 
-    private fun selectCommittedSession(id: String, knownAgentId: String? = null) {
+    private fun selectCommittedSession(id: String, knownAgentId: String? = null, moveComposer: Boolean = false) {
         val agent = knownAgentId ?: (state.value.sessions + state.value.archivedSessions).firstOrNull { it.id == id }?.agentId
             ?: titleSearch.result.sessions.firstOrNull { it.id == id }?.agentId
-        leaveSelectedSession()
+        val composer = state.value.input
+        leaveSelectedSession(moveComposer)
         container.uiPreferences.edit().putString("selected-conversation", id).apply()
         savedStateHandle[SELECTED_SESSION_KEY] = id
         state.value = state.value.copy(
             selectedSessionId = id,
             selectedAgentId = agent,
-            input = peekDraft(id, agent),
+            input = if (moveComposer) composer else peekDraft(id, agent),
             messages = emptyList(), citations = emptyList(), hasMoreMessages = false,
             status = "", statusKind = "",
         ).withInspector()
@@ -447,14 +447,21 @@ class ChatViewModel internal constructor(
         messageCursor = null
         reload()
     }
-    fun input(value: String) { inputRevision++; state.value = state.value.copy(input = value); saveDraft() }
+    fun input(value: String) {
+        unknownRetry.value = null
+        inputRevision++
+        state.value = state.value.copy(input = value)
+        saveDraft()
+    }
     fun degrade(value: Boolean) { if (!state.value.streaming) state.value = state.value.copy(textDegradation = value) }
     fun inspector(open: Boolean) {
         savedStateHandle[INSPECTOR_KEY] = open
         state.value = state.value.copy(inspectorOpen = open).withInspector()
     }
     fun closeCitation() { selectedImage = null; state.value = state.value.copy(selectedCitationId = null); locator.value = null }
-    fun cancelUnknownRetry() { unknownRetry.value = null }
+    internal fun cancelUnknownRetry(prompt: ChatUnknownRetry) {
+        if (unknownRetry.value === prompt) unknownRetry.value = null
+    }
     fun clearImageDraft() = imageDraft.clear()
 
     /**
@@ -471,10 +478,12 @@ class ChatViewModel internal constructor(
 
     fun removePendingImage(id: String) = imageDraft.remove(id)
 
-    fun acknowledgeUnknown() {
-        unknownRetry.value?.let { container.runs.acknowledgeUnknown(it, true) }
+    internal fun acknowledgeUnknown(prompt: ChatUnknownRetry) {
+        if (unknownRetry.value !== prompt) return
         unknownRetry.value = null
-        sendWithImages(imageDraft.uploads())
+        if (!prompt.matches(state.value, inputRevision, imageDraft)) return
+        container.runs.acknowledgeUnknown(prompt.runId, true)
+        sendWithImages(prompt.uploads)
     }
 
     fun send() = sendWithImages(imageDraft.uploads())
@@ -501,6 +510,8 @@ class ChatViewModel internal constructor(
             state.value = state.value.copy(status = getApplication<Application>().hostChatText(R.string.chat_previous_run_finishing))
             return
         }
+        unknownRetry.value = null
+        val sentInputRevision = inputRevision
         val pendingImages = imageDraft.pending()
         val selectedConversation = state.value.selectedSessionId
         val selectedAgent = state.value.selectedAgentId
@@ -521,17 +532,18 @@ class ChatViewModel internal constructor(
                 // Reject an offline Root before selecting the new thread, adopting images, or
                 // clearing the composer. prepare() rechecks immediately before USER persistence.
                 preflight.rootRefusal(conversationId)?.let { throw it }
-                if (selectedConversation == null) selectCommittedSession(conversationId, selectedAgent)
+                if (generation != readGeneration) return@launch
+                if (selectedConversation == null) {
+                    selectCommittedSession(conversationId, selectedAgent, moveComposer = true)
+                    saveDraft()
+                }
                 imageDraft.adopt(conversationId, inputImages, pendingImages)
                 val owner = runOwnership.begin(conversationId)
                 val admitted = ChatRunSession(owner)
                 resources = admitted
                 activeRunResources = admitted
-                container.chatDraftPersistence.stage(chatDraftOwner(conversationId, selectedAgent), text) {
-                    draftFailure(chatDraftOwner(conversationId, selectedAgent), it)
-                }
-                publishRunState(owner, state.value.copy(input = "", streaming = true, loading = false))
-                runs.sendAfterInput(text, owner, admitted, inputImages, preflight)
+                if (inputRevision == sentInputRevision) publishRunState(owner, state.value.copy(input = ""))
+                runs.sendAfterInput(text, owner, admitted, inputImages, preflight, sentInputRevision)
             } catch (cancelled: CancellationException) {
                 resources?.let { publishRunState(it.owner, state.value.copy(streaming = false)) }
                 throw cancelled
@@ -539,8 +551,11 @@ class ChatViewModel internal constructor(
                 val admitted = resources
                 if (admitted != null) {
                     failRun(admitted.owner, failure)
-                    publishRunState(admitted.owner, state.value.copy(streaming = false, input = text))
-                    saveRunDraft(admitted.owner)
+                    publishRunState(admitted.owner, state.value.copy(streaming = false))
+                    if (inputRevision == sentInputRevision) {
+                        publishRunState(admitted.owner, state.value.copy(input = text))
+                        saveRunDraft(admitted.owner)
+                    }
                 } else if (generation == readGeneration) {
                     state.value = state.value.copy(streaming = false)
                     fail(failure)
@@ -587,9 +602,10 @@ class ChatViewModel internal constructor(
     private fun canProjectRun(owner: ChatRunOwner): Boolean =
         runOwnership.canProject(owner, state.value.selectedSessionId)
 
-    private fun leaveSelectedSession() {
+    private fun leaveSelectedSession(moveComposer: Boolean = false) {
         invalidateRead()
-        inputRevision++
+        // Creating the thread for the first send transfers the same composer, including later edits.
+        if (!moveComposer) inputRevision++
         requestPreviews.leave(state.value.selectedSessionId)
         runOwnership.active?.let(runOwnership::detach)
         imageDraft.detach()
@@ -597,7 +613,7 @@ class ChatViewModel internal constructor(
         locator.value = null
         unknownRetry.value = null
         state.value = state.value.copy(selectedCitationId = null, pendingTool = null)
-        saveDraft()
+        saveDraft(if (moveComposer) "" else state.value.input)
     }
 
     private fun publishRunState(owner: ChatRunOwner, next: ChatUiState) {

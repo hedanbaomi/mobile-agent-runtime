@@ -49,7 +49,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** Page projection only; execution must use its ChatRunOwner before publishing. */
 internal interface ChatExecutionUi {
     val state: androidx.compose.runtime.MutableState<ChatUiState>
-    val unknownRetry: androidx.compose.runtime.MutableState<String?>
+    val unknownRetry: androidx.compose.runtime.MutableState<ChatUnknownRetry?>
     val inputRevision: Long
     val citations: Map<String, Pair<Citation, String>>
     val imageDraft: ChatImageDraft
@@ -102,9 +102,9 @@ internal class ChatExecutionController(
         resources: ChatRunSession,
         uploads: List<ChatImageUpload>,
         preflight: ChatRunPreflight,
+        sentInputRevision: Long,
     ) {
         val conversationId = owner.conversationId
-        val sentInputRevision = inputRevision
         val captureGeneration = requestPreviews.generation
         fun canCapturePreview() = canProjectRun(owner) &&
             requestPreviews.canCapture(captureGeneration, container.uiPreferences.requestInspectorEnabled)
@@ -113,7 +113,7 @@ internal class ChatExecutionController(
         val threadWorkspacePort = (container as? ThreadWorkspacePortProvider)?.threadWorkspacePort
         val threadWorkspaceRuntimePort =
             (container as? ThreadWorkspaceRuntimePortProvider)?.threadWorkspaceRuntimePort
-        val prepared = prepareChatRunInput(text, owner, ui) { onPersisted ->
+        val prepared = prepareChatRunInput(text, owner, ui, sentInputRevision) { onPersisted ->
             preflight.prepare(conversationId, text, uploads, textOnly = state.value.textDegradation,
                 onUserPersisted = onPersisted)
         } ?: return
@@ -135,7 +135,6 @@ internal class ChatExecutionController(
         if (canProjectRun(owner)) requestPreviews.begin(conversationId)
         publishRunState(owner, state.value.copy(
             streaming = true,
-            input = "",
             error = null,
             status = workspacePreflightStatus,
             statusKind = "",

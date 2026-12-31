@@ -33,6 +33,48 @@ import runtime.mobileagent.ui.MobileAgentTheme
 /** Real Compose interaction: links, terminal transition, secondary page and Android clipboard. */
 class ChatReplyPresentationUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test fun quoteUsesVisibleReplyOnlyPreservesDraftAndDoesNotSend() {
+        val screen = mutableStateOf(ChatUiState(
+            selectedSessionId = "s", input = "existing draft",
+            messages = listOf(
+                ChatMessageUi("first", "assistant", "First paragraph", reasoning = "private rationale"),
+                ChatMessageUi("tool", "tool", "internal result"),
+                ChatMessageUi("last", "assistant", "Second paragraph"),
+            ),
+        ))
+        var sends = 0
+        compose.setContent {
+            MaterialTheme {
+                ConversationScreen(screen.value, ChatActions(
+                    onInput = { screen.value = screen.value.copy(input = it) },
+                    onSend = { sends++ },
+                ))
+            }
+        }
+        val quote = compose.onNodeWithTag("conversation.quote.first")
+        quote.performClick()
+        compose.onNodeWithTag("quote.part.1").performClick()
+        compose.onNodeWithTag("quote.cancel").performClick()
+        compose.runOnIdle { assertEquals("existing draft", screen.value.input) }
+        quote.performClick()
+        compose.onNodeWithTag("quote.insert").assertIsNotEnabled()
+        compose.onNodeWithTag("quote.part.1").performClick()
+        compose.onNodeWithTag("quote.insert").performClick()
+        compose.runOnIdle {
+            assertEquals("> Second paragraph\n\nexisting draft", screen.value.input)
+            assertEquals(0, sends)
+        }
+        quote.performClick()
+        compose.onNodeWithTag("quote.part.0").performClick()
+        compose.runOnIdle { screen.value = screen.value.copy(selectedSessionId = "other", input = "another draft") }
+        compose.onNodeWithTag("quote.insert").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals("another draft", screen.value.input)
+            screen.value = screen.value.copy(selectedSessionArchived = true)
+        }
+        quote.assertDoesNotExist()
+    }
     private val first = ChatCitationUi("call-one-0", "课程笔记.docx", "doc", "第一段对应原文", "第 3 段", true,
         knowledgeBaseId = "kb", documentVersionId = "v1", chunkId = "chunk-1")
     private val repeated = first.copy(id = "call-two-0")

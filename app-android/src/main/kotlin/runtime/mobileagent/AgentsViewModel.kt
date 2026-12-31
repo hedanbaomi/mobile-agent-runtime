@@ -438,10 +438,12 @@ class AgentsViewModel internal constructor(
         val summary = selectedOverview?.let { editorFrom(it, models) }
         return current.copy(
             agents = agents.map { agent ->
-                AgentCardUi(agent.id, agent.name, agent.revision,
-                    modelNames[agent.chatProfileId] ?: "模型不可用",
-                    "${agent.knowledgeBaseIds.size} 个知识库 · ${activeSkillBindingCount(agent.skillIds, enabledSkillIds)} 个活动 Skill",
-                    agent.mode)
+                AgentCardUi(
+                    agent.id, agent.name, agent.revision, modelNames[agent.chatProfileId],
+                    knowledgeBaseCount = agent.knowledgeBaseIds.size,
+                    activeSkillCount = activeSkillBindingCount(agent.skillIds, enabledSkillIds),
+                    mode = agent.mode,
+                )
             },
             selectedAgentId = selectedOverview?.id,
             summary = summary,
@@ -488,6 +490,7 @@ class AgentsViewModel internal constructor(
         savedStateHandle[EDITOR_ID_KEY] = id
         state.value = state.value.copy(
             error = null,
+            status = null,
             editor = editor,
             editorDirty = false,
             editorOpen = true,
@@ -509,7 +512,12 @@ class AgentsViewModel internal constructor(
 
     fun edit(editor: AgentEditorUi) {
         if (saving.value) return
-        state.value = state.value.copy(editor = editor, editorDirty = pendingWorkspaceDraft != null || pendingFullDeviceDraft != null || editor != editorBaseline)
+        val current = state.value
+        state.value = current.copy(
+            editor = editor,
+            editorDirty = pendingWorkspaceDraft != null || pendingFullDeviceDraft != null || editor != editorBaseline,
+            status = current.status.takeIf { current.editor?.prompt == editor.prompt },
+        )
     }
     fun closeEditor() {
         if (saving.value) return
@@ -519,7 +527,7 @@ class AgentsViewModel internal constructor(
         pendingWorkspaceDraft = null
         pendingFullDeviceDraft = null
         savedStateHandle.remove<String>(EDITOR_ID_KEY)
-        state.value = state.value.copy(editor = null, error = null, editorDirty = false, editorOpen = false)
+        state.value = state.value.copy(editor = null, error = null, status = null, editorDirty = false, editorOpen = false)
     }
 
     /** Stage a pre-Agent selection for atomic commit on save and project it in the editor. */
@@ -604,12 +612,9 @@ class AgentsViewModel internal constructor(
     }
     fun query(value: String) { state.value = state.value.copy(query = value) }
 
-    fun toggleResource(id: String, enabled: Boolean) {
-        state.value.editor?.let { editor ->
-            edit(editor.copy(resourceBindings = editor.resourceBindings.map {
-                if (it.id == id) it.withAssociation(enabled) else it
-            }))
-        }
+    fun toggleResource(target: AgentResourceBindingUi, enabled: Boolean) {
+        val editor = state.value.editor ?: return
+        edit(editor.withResourceSelection(target, enabled))
     }
 
     private data class SaveResult(val agentId: String, val workspaceUpdated: Boolean)
@@ -652,11 +657,7 @@ class AgentsViewModel internal constructor(
                 editorOpen = false,
                 editorDirty = false,
                 error = null,
-                status = if (result.workspaceUpdated) {
-                    "已保存 Agent、工作区默认值和能力授权；新会话将使用默认值，旧会话不变。"
-                } else {
-                    "已保存 Agent；旧会话快照不变。"
-                },
+                status = if (result.workspaceUpdated) AgentNotice.WORKSPACE_SAVED else AgentNotice.SAVED,
                 grantStoreAvailable = grantPort.available,
                 grantStoreError = grantPortError,
             )
@@ -773,7 +774,7 @@ class AgentsViewModel internal constructor(
         val editor = state.value.editor ?: return
         if (revision.agentId != editor.id) return
         edit(editor.copy(prompt = revision.template))
-        state.value = state.value.copy(status = "已载入历史 Prompt。保存将创建新修订，不覆盖历史。")
+        state.value = state.value.copy(status = AgentNotice.PROMPT_RESTORED)
     }
 
     private fun persistConversation(agentId: String): String {
@@ -955,7 +956,7 @@ class AgentsViewModel internal constructor(
         }
         val knowledge = app.container.db.query("SELECT id,name FROM knowledge_bases WHERE deleted_at IS NULL ORDER BY name,id").map { row ->
             AgentResourceBindingUi(row.string("id"), row.string("name"), "knowledge",
-                row.string("id") in agent?.knowledgeBaseIds.orEmpty(), "仅本 Agent 可检索已绑定的知识库")
+                row.string("id") in agent?.knowledgeBaseIds.orEmpty(), AgentBindingHint.KNOWLEDGE)
         }
         val grantData = loadGrantData(agent?.id)
         val skills = agentSkillOptions(grantData.trustedSkills, agent?.skillIds.orEmpty())
@@ -985,7 +986,6 @@ class AgentsViewModel internal constructor(
             skipToolConfirmations = AgentToolConfirmation.skip(agent?.permissionSettingsJson),
             skipRootReadConfirmations = AgentToolConfirmation.skipRootReadConfirmations(agent?.permissionSettingsJson),
             webSearchEnabled = AgentSearchPermission.enabled(agent?.permissionSettingsJson),
-            snapshotLabel = "用此智能体新建会话时会冻结当前配置和能力授权；现有会话不会新增工具，撤权仍立即生效。",
             contextPolicyJson = agent?.contextPolicyJson ?: "{}",
             contextPolicyDraft = AgentContextPolicyDraftUi.fromJson(agent?.contextPolicyJson ?: "{}"),
             revision = agent?.revision ?: 0,

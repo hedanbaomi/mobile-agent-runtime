@@ -115,8 +115,9 @@ data class AgentCardUi(
     val id: String,
     val name: String,
     val revision: Int,
-    val modelLabel: String = "",
-    val status: String = "",
+    val modelLabel: String?,
+    val knowledgeBaseCount: Int,
+    val activeSkillCount: Int,
     val mode: runtime.mobileagent.domain.AgentMode = runtime.mobileagent.domain.AgentMode.NORMAL,
 )
 
@@ -142,7 +143,7 @@ data class AgentResourceBindingUi(
     val name: String,
     val type: String,
     val enabled: Boolean,
-    val permissionSummary: String = "",
+    val hint: AgentBindingHint? = null,
     /** Whether this resource can be added or removed from the Agent in the editor. */
     val selectable: Boolean = true,
     /** Whether an association is currently active; paused existing Skill associations may persist. */
@@ -155,9 +156,7 @@ data class AgentResourceBindingUi(
         return copy(
             enabled = selected,
             selectable = available || selected,
-            permissionSummary = if (!selected && type == "skill" && !available) {
-                "未关联；技能可用后才能绑定"
-            } else permissionSummary,
+            hint = if (!selected && type == "skill" && !available) AgentBindingHint.UNLINKED else hint,
         )
     }
 }
@@ -280,7 +279,6 @@ data class AgentEditorUi(
      */
     val skipRootReadConfirmations: Boolean = false,
     val webSearchEnabled: Boolean = false,
-    val snapshotLabel: String = "",
     val revision: Int = 0,
     val workspaces: List<AgentWorkspaceUi> = emptyList(),
     val grants: List<AgentGrantUi> = emptyList(),
@@ -315,7 +313,7 @@ data class AgentsUiState(
     /** True while an asynchronous workspace selection belongs to the open editor. */
     val workspaceSelectionBusy: Boolean = false,
     val error: String? = null,
-    val status: String = "",
+    val status: AgentNotice? = null,
     /** False only when the VM could not resolve its injected grant port. */
     val grantStoreAvailable: Boolean = true,
     val grantStoreError: String? = null,
@@ -334,7 +332,7 @@ data class AgentsActions(
     val onSave: () -> Unit = {},
     val onSavePromptRevision: () -> Unit = {},
     val onRestorePrompt: (String) -> Unit = {},
-    val onToggleResource: (String, Boolean) -> Unit = { _, _ -> },
+    val onToggleResource: (AgentResourceBindingUi, Boolean) -> Unit = { _, _ -> },
     val onSnapshot: () -> Unit = {},
     /** Workspace selection is owned by the host WorkspaceAccess broker. */
     val onSetDefaultWorkspace: (String?) -> Unit = {},
@@ -366,6 +364,7 @@ fun AgentsScreen(
             actions = actions,
             zh = zh,
             error = state.error,
+            restoredPrompt = state.status == AgentNotice.PROMPT_RESTORED,
             grantStoreAvailable = state.grantStoreAvailable,
             grantStoreError = state.grantStoreError,
             workspaceSelectionBusy = state.workspaceSelectionBusy,
@@ -399,6 +398,7 @@ fun AgentsScreen(
             actions = actions,
             zh = state.language.equals("zh-CN", true),
             error = state.error,
+            restoredPrompt = state.status == AgentNotice.PROMPT_RESTORED,
             grantStoreAvailable = state.grantStoreAvailable,
             grantStoreError = state.grantStoreError,
             workspaceSelectionBusy = state.workspaceSelectionBusy,
@@ -431,13 +431,13 @@ private fun AgentListPane(state: AgentsUiState, actions: AgentsActions, modifier
             label = { Text(stringResource(R.string.ui_filter_agents_3b62b75b)) },
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag(AgentTestTags.QUERY),
         )
-        if (state.status.isNotBlank()) {
+        state.status?.takeUnless { it == AgentNotice.PROMPT_RESTORED }?.let { notice ->
             Card(
                 Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             ) {
                 Text(
-                    state.status,
+                    stringResource(notice.label),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(12.dp),
@@ -498,8 +498,14 @@ private fun AgentCard(agent: AgentCardUi, selected: Boolean, onClick: () -> Unit
                 AgentCardModeBadge(agent.id, agent.mode)
                 Text("r${agent.revision}", style = MaterialTheme.typography.labelSmall)
             }
-            if (agent.modelLabel.isNotBlank()) Text(agent.modelLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-            if (agent.status.isNotBlank()) Text(agent.status, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+            Text(
+                agent.modelLabel ?: stringResource(R.string.agent_model_missing),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
+            )
+            Text(
+                stringResource(R.string.agent_resource_counts, agent.knowledgeBaseCount, agent.activeSkillCount),
+                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }
@@ -521,10 +527,11 @@ private fun AgentSummary(state: AgentsUiState, actions: AgentsActions) {
             Button(onClick = { actions.onOpenEditor(state.selectedAgentId) }) { Text(stringResource(R.string.ui_edit_e9740dbb)) }
         }
         AgentSummaryModeSection(editor)
-        if (editor.snapshotLabel.isNotBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                Text(editor.snapshotLabel, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-            }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        ) {
+            Text(stringResource(R.string.agent_snapshot_scope), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         }
         Text(stringResource(R.string.ui_model_roles_fc5da317), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
         ModelRoleRow(if (zh) "对话" else "Chat", editor.chatModelId, editor, actions, zh)
@@ -559,7 +566,7 @@ private fun AgentSummary(state: AgentsUiState, actions: AgentsActions) {
         if (editor.resourceBindings.isEmpty()) Text(stringResource(R.string.ui_no_knowledge_bases_or_skills_are_5b267557), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         editor.resourceBindings.forEach { binding ->
             Text(
-                "${binding.name} · ${binding.type}${if (binding.active) "" else if (zh) "（未启用）" else " (disabled)"}${if (binding.permissionSummary.isBlank()) "" else " · ${binding.permissionSummary}"}",
+                "${binding.name} · ${binding.description(includeState = true)}",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 4.dp),
             )
@@ -750,6 +757,7 @@ private fun AgentEditorDialog(
     actions: AgentsActions,
     zh: Boolean,
     error: String?,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
@@ -763,6 +771,7 @@ private fun AgentEditorDialog(
                 actions = actions,
                 zh = zh,
                 error = error,
+                restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
@@ -792,6 +801,7 @@ private fun AgentEditorPage(
     actions: AgentsActions,
     zh: Boolean,
     error: String?,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
@@ -804,6 +814,7 @@ private fun AgentEditorPage(
                 actions = actions,
                 zh = zh,
                 error = error,
+                restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
@@ -841,6 +852,7 @@ private fun AgentEditorFields(
     actions: AgentsActions,
     zh: Boolean,
     error: String?,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
@@ -875,6 +887,9 @@ private fun AgentEditorFields(
             minLines = 3,
             modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.PROMPT),
         )
+        if (restoredPrompt) {
+            Text(stringResource(AgentNotice.PROMPT_RESTORED.label), style = MaterialTheme.typography.bodySmall)
+        }
         var showPromptHistory by androidx.compose.runtime.saveable.rememberSaveable(editor.id) { mutableStateOf(false) }
         CharacterCardEditorFields(editor, actions, zh)
         if (editor.promptRevisions.isNotEmpty()) {
@@ -962,18 +977,18 @@ private fun AgentEditorFields(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = binding.active,
-                        onCheckedChange = { actions.onToggleResource(binding.id, it) },
+                        onCheckedChange = { actions.onToggleResource(binding, it) },
                         enabled = binding.selectable && binding.available,
-                        modifier = Modifier.testTag("agents.resource.checkbox.${binding.id}"),
+                        modifier = Modifier.testTag("agents.resource.checkbox.${binding.type}.${binding.id}"),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(binding.name)
-                        Text("${binding.type} · ${binding.permissionSummary}", style = MaterialTheme.typography.labelSmall)
+                        Text(binding.description(), style = MaterialTheme.typography.labelSmall)
                     }
                     if (binding.type == "skill" && binding.enabled && !binding.available) {
                         TextButton(
-                            onClick = { actions.onToggleResource(binding.id, false) },
-                            modifier = Modifier.testTag("agents.resource.unbind.${binding.id}"),
+                            onClick = { actions.onToggleResource(binding, false) },
+                            modifier = Modifier.testTag("agents.resource.unbind.${binding.type}.${binding.id}"),
                         ) { Text(stringResource(R.string.ui_unlink_7882f235)) }
                     }
                 }

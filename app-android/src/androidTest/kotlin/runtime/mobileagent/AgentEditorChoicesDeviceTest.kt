@@ -74,10 +74,12 @@ class AgentEditorChoicesDeviceTest {
         button("agents.editor.retrieval")
         save()
         compose.runOnIdle { assertEquals(0, writes.size) }
-        compose.onNodeWithText("Enter an agent name.").assertIsDisplayed()
+        compose.onNodeWithText("Enter an agent name.").assertIsDisplayed().assertIsFocused()
         compose.runOnIdle { language = "zh-CN" }
         compose.onNodeWithText("请填写智能体名称。").assertIsDisplayed()
-        button("agents.editor.name").performTextReplacement("Assistant")
+        button("agents.editor.name").performSemanticsAction(SemanticsActions.RequestFocus)
+            .performTextReplacement("Assistant")
+        compose.onNodeWithTag("agents.editor.name").assertIsFocused()
         compose.onNodeWithText("请选择对话模型。").assertIsDisplayed()
         button("agents.model.chat").performClick()
         compose.onNodeWithText("Local vision").assertDoesNotExist()
@@ -121,7 +123,7 @@ class AgentEditorChoicesDeviceTest {
             compose.onNodeWithTag("agents.editor.save").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithTag("agents.editor.name").assertIsNotFocused()
             compose.onNodeWithTag("agents.editor.error")
-                .assertTextContains("First add a chat model", substring = true).assertIsDisplayed()
+                .assertTextContains("First add a chat model", substring = true).assertIsDisplayed().assertIsFocused()
         }
         compose.runOnIdle {
             assertEquals(0, writes.size)

@@ -867,13 +867,12 @@ private fun AgentEditorFields(
     workspaceSelectionBusy: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    form.RevealFeedback()
     val error = form.feedback
     Column(
         modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        error?.let { Text(it, Modifier.testTag("agents.editor.error"), color = MaterialTheme.colorScheme.error) }
+        form.Feedback()
         if (editor.characterCardRead == CharacterCardRead.FAILED) {
             TextButton(onClick = actions.onRetryCharacterCard, modifier = Modifier.testTag("agents.card.retry")) {
                 Text(stringResource(R.string.agent_card_retry))

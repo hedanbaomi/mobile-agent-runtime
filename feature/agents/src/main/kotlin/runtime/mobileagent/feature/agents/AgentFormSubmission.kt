@@ -4,15 +4,22 @@
 package runtime.mobileagent.feature.agents
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 
 internal class AgentFormSubmission(
@@ -22,17 +29,22 @@ internal class AgentFormSubmission(
     private val hostError: String?,
     val submit: () -> Unit,
 ) {
-    // Called inside the fields so a dialog clears its own focus and IME, not the Activity's.
     @Composable
-    fun RevealFeedback() {
-        val focus = LocalFocusManager.current
+    fun Feedback() {
+        val message = feedback ?: return
+        val focus = remember { FocusRequester() }
         val keyboard = LocalSoftwareKeyboardController.current
+        Text(
+            message,
+            Modifier.testTag("agents.editor.error").focusRequester(focus).focusable(),
+            color = MaterialTheme.colorScheme.error,
+        )
+        // Older dialogs can return focus to the name field when focus is just cleared.
+        // A changing validation message while typing must not interrupt the correction.
         LaunchedEffect(attempts, hostError) {
-            if (feedback != null) {
-                focus.clearFocus()
-                keyboard?.hide()
-                scroll.scrollTo(0)
-            }
+            focus.requestFocus()
+            keyboard?.hide()
+            scroll.scrollTo(0)
         }
     }
 }

@@ -234,6 +234,18 @@ class GoogleGeminiAdapterTest {
         assertTrue(events.any { it is ModelEvent.RefusalDelta }); assertEquals(ModelEvent.Completed, events.last())
     }
 
+    @Test fun `read timeout keeps charged status and stops subsequent feature probes`() = runBlocking {
+        var calls = 0
+        val subject = adapter(MockEngine { calls++; throw java.net.SocketTimeoutException("read timed out") })
+        val report = subject.probe(profile(), key, ProbeConsent.GRANTED)
+        assertEquals(1, calls)
+        assertTrue(report.charged)
+        assertEquals(ProviderConnectionErrorCode.TIMEOUT, report.error)
+        assertEquals(CapabilityProbeStatus.FAILED, report.status)
+        assertEquals(CapabilityCheckStatus.NOT_RUN, report.checks.first { it.capability == CapabilityCheck.TOOLS }.status)
+        assertEquals(CapabilityCheckStatus.NOT_RUN, report.checks.first { it.capability == CapabilityCheck.IMAGE }.status)
+    }
+
     @Test fun `profile probe without consent emits no traffic`() = runTest {
         var calls = 0
         val adapter = adapter(MockEngine { calls++; respond(reply()) })

@@ -54,8 +54,14 @@ import runtime.mobileagent.provider.ProviderConnectionResult
 import runtime.mobileagent.provider.RequestHeaderValue
 import runtime.mobileagent.provider.SecretRedactor
 import java.net.URI
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Job
+
+private const val CONNECTION_DEADLINE_MS = 15_000L
+private const val CAPABILITY_DEADLINE_MS = 60_000L
 
 data class ProviderDraft(
     val providerId: String? = null,
@@ -89,6 +95,8 @@ fun interface ProviderAdapterFactory {
 class ProvidersViewModel @JvmOverloads constructor(
     application: Application,
     private val adapterFactory: ProviderAdapterFactory? = null,
+    private val connectionDeadlineMs: Long = CONNECTION_DEADLINE_MS,
+    private val capabilityDeadlineMs: Long = CAPABILITY_DEADLINE_MS,
 ) : AndroidViewModel(application) {
     private val app = application as MobileAgentApp
     val providers = mutableStateListOf<ProviderProfile>()
@@ -359,9 +367,11 @@ class ProvidersViewModel @JvmOverloads constructor(
     /** Requires a separate UI confirmation because even a minimal chat may be billed. */
     fun testConnection(modelId: String, approved: Boolean) {
         if (!approved) return
+        status.value = ""
         probeJob?.cancel()
         probeJob = null
         val generation = ++probeGeneration
+        busy.value = false
         val model = app.container.profiles.getModel(modelId)
         val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
         if (model == null || provider == null) {
@@ -400,7 +410,9 @@ class ProvidersViewModel @JvmOverloads constructor(
             try {
                 val result = withContext(Dispatchers.IO) {
                     secret = app.container.secrets.resolveForHost(provider.secretRef)
-                    adapterFor(provider).testConnection(model, secret!!, operationId)
+                    withTimeout(connectionDeadlineMs) {
+                        adapterFor(provider).testConnection(model, secret!!, operationId)
+                    }
                 }
                 recordConnectionCompleted(provider, model, result, elapsedMillis(started))
                 if (generation == probeGeneration) {
@@ -408,41 +420,14 @@ class ProvidersViewModel @JvmOverloads constructor(
                     status.value = connectionStatus(result)
                     refreshContextWindowLater(provider, model)
                 }
-            } catch (error: runtime.mobileagent.domain.AppException) {
-                val failureCode = if (error.error.code == runtime.mobileagent.domain.ErrorCode.SECRET_UNAVAILABLE) {
-                    ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE
-                } else {
-                    ProviderConnectionErrorCode.UNKNOWN
-                }
+            } catch (error: Exception) {
                 val result = ProviderConnectionResult.Failure(
-                    code = failureCode,
+                    code = probeExceptionCode(error),
                     retryable = false,
-                    charged = false,
+                    charged = error !is runtime.mobileagent.domain.AppException,
                 )
                 recordConnectionCompleted(provider, model, result, elapsedMillis(started))
-                if (generation == probeGeneration) {
-                    applyConnectionResult(result)
-                    status.value = connectionStatus(result)
-                }
-            } catch (cancel: CancellationException) {
-                recordConnectionCompleted(
-                    provider,
-                    model,
-                    ProviderConnectionResult.Failure(
-                        code = ProviderConnectionErrorCode.UNKNOWN,
-                        retryable = false,
-                        charged = true,
-                    ),
-                    elapsedMillis(started),
-                )
-                throw cancel
-            } catch (_: Exception) {
-                val result = ProviderConnectionResult.Failure(
-                    code = ProviderConnectionErrorCode.UNKNOWN,
-                    retryable = false,
-                    charged = true,
-                )
-                recordConnectionCompleted(provider, model, result, elapsedMillis(started))
+                currentCoroutineContext().ensureActive()
                 if (generation == probeGeneration) {
                     applyConnectionResult(result)
                     status.value = connectionStatus(result)
@@ -460,9 +445,11 @@ class ProvidersViewModel @JvmOverloads constructor(
     /** Requires a separate UI confirmation because capability checks may be billed. */
     fun probe(modelId: String, approved: Boolean) {
         if (!approved) return
+        status.value = ""
         probeJob?.cancel()
         probeJob = null
         val generation = ++probeGeneration
+        busy.value = false
         val model = app.container.profiles.getModel(modelId)
         val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
         if (model == null || provider == null) {
@@ -507,13 +494,16 @@ class ProvidersViewModel @JvmOverloads constructor(
             try {
                 val report = withContext(Dispatchers.IO) {
                     secret = app.container.secrets.resolveForHost(provider.secretRef)
-                    adapterFor(provider).probe(
-                        model,
-                        secret!!,
-                        runtime.mobileagent.provider.ProbeConsent.GRANTED,
-                        operationId,
-                    )
+                    withTimeout(capabilityDeadlineMs) {
+                        adapterFor(provider).probe(
+                            model,
+                            secret!!,
+                            runtime.mobileagent.provider.ProbeConsent.GRANTED,
+                            operationId,
+                        )
+                    }
                 }
+                if (generation != probeGeneration) return@launch
                 val checks = report.checks.map { check ->
                     ProbeCheckUi(check.capability, check.status, check.httpStatus)
                 }
@@ -544,7 +534,7 @@ class ProvidersViewModel @JvmOverloads constructor(
                         phase = phase,
                         operation = ProbeOperation.CAPABILITY,
                         checks = checks,
-                        error = probeFailureCode(checks).takeIf { phase == ProbePhase.FAILURE },
+                        error = report.error ?: probeFailureCode(checks).takeIf { phase == ProbePhase.FAILURE },
                         charged = report.charged,
                         latencyMs = null,
                         lastChecked = report.probedAt,
@@ -564,12 +554,8 @@ class ProvidersViewModel @JvmOverloads constructor(
                     }
                     runCatching { reload() }
                 }
-            } catch (error: runtime.mobileagent.domain.AppException) {
-                val failureCode = if (error.error.code == runtime.mobileagent.domain.ErrorCode.SECRET_UNAVAILABLE) {
-                    ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE
-                } else {
-                    ProviderConnectionErrorCode.UNKNOWN
-                }
+            } catch (error: Exception) {
+                val failureCode = probeExceptionCode(error)
                 recordCapabilityProbeCompleted(
                     provider,
                     model,
@@ -578,42 +564,13 @@ class ProvidersViewModel @JvmOverloads constructor(
                     durationMs = elapsedMillis(started),
                     error = failureCode,
                 )
+                currentCoroutineContext().ensureActive()
                 if (generation == probeGeneration) {
                     probeState.value = probeState.value.copy(
                         phase = ProbePhase.FAILURE,
                         operation = ProbeOperation.CAPABILITY,
                         error = failureCode,
-                        charged = false,
-                        latencyMs = null,
-                        lastChecked = null,
-                    )
-                    status.value = "能力探测失败。"
-                }
-            } catch (cancel: CancellationException) {
-                recordCapabilityProbeCompleted(
-                    provider,
-                    model,
-                    status = CapabilityProbeStatus.FAILED,
-                    checks = emptyList(),
-                    durationMs = elapsedMillis(started),
-                    error = ProviderConnectionErrorCode.UNKNOWN,
-                )
-                throw cancel
-            } catch (_: Exception) {
-                recordCapabilityProbeCompleted(
-                    provider,
-                    model,
-                    status = CapabilityProbeStatus.FAILED,
-                    checks = emptyList(),
-                    durationMs = elapsedMillis(started),
-                    error = ProviderConnectionErrorCode.UNKNOWN,
-                )
-                if (generation == probeGeneration) {
-                    probeState.value = probeState.value.copy(
-                        phase = ProbePhase.FAILURE,
-                        operation = ProbeOperation.CAPABILITY,
-                        error = ProviderConnectionErrorCode.UNKNOWN,
-                        charged = true,
+                        charged = error !is runtime.mobileagent.domain.AppException,
                         latencyMs = null,
                         lastChecked = null,
                     )
@@ -629,10 +586,18 @@ class ProvidersViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun probeExceptionCode(error: Exception): ProviderConnectionErrorCode = when {
+        error is TimeoutCancellationException -> ProviderConnectionErrorCode.TIMEOUT
+        error is runtime.mobileagent.domain.AppException &&
+            error.error.code == runtime.mobileagent.domain.ErrorCode.SECRET_UNAVAILABLE ->
+            ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE
+        else -> ProviderConnectionErrorCode.UNKNOWN
+    }
+
     fun clearProbe() {
+        probeGeneration += 1
         probeJob?.cancel()
         probeJob = null
-        probeGeneration += 1
         busy.value = false
         probeState.value = ProviderProbeUiState()
     }
@@ -769,7 +734,7 @@ class ProvidersViewModel @JvmOverloads constructor(
             status = report.status,
             checks = checks,
             durationMs = durationMs,
-            error = probeFailureCode(checks),
+            error = report.error ?: probeFailureCode(checks),
         )
     }
 

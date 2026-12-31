@@ -11,7 +11,6 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -52,10 +51,15 @@ class GoogleGeminiAdapter(
         // Verify each declared feature separately; one successful chat never claims tools or images.
         var charged = false
         var observedSse = false
+        var probeError: ProviderConnectionErrorCode? = null
         val checks = mutableListOf(CapabilityCheckResult(CapabilityCheck.METADATA, CapabilityCheckStatus.NOT_RUN))
         for ((feature, capability) in listOf("stream" to CapabilityCheck.STREAM, "tools" to CapabilityCheck.TOOLS, "image" to CapabilityCheck.IMAGE)) {
             if (feature !in profile.capabilities) {
                 checks += CapabilityCheckResult(capability, CapabilityCheckStatus.NOT_DECLARED)
+                continue
+            }
+            if (probeError != null) {
+                checks += CapabilityCheckResult(capability, CapabilityCheckStatus.NOT_RUN)
                 continue
             }
             val configured = runCatching { Json.parseToJsonElement(profile.parametersJson).jsonObject }.getOrNull()
@@ -73,8 +77,10 @@ class GoogleGeminiAdapter(
                 parameters = parameters)
             val events = mutableListOf<ModelEvent>()
             observedSse = false
-            val result = try { withTimeout(15_000) { execute(request, secret, events::add, observedSse = { observedSse = true }, dispatched = { charged = true }) } }
-                catch (_: TimeoutCancellationException) { Outcome(ProviderConnectionErrorCode.TIMEOUT) }
+            val result = withTimeoutOrNull(15_000) {
+                execute(request, secret, events::add, observedSse = { observedSse = true }, dispatched = { charged = true })
+            } ?: Outcome(ProviderConnectionErrorCode.TIMEOUT)
+            probeError = result.code?.takeIf { it == ProviderConnectionErrorCode.TIMEOUT }
             val verified = result.code == null && events.any { it is ModelEvent.Completed } &&
                 (feature != "tools" || events.any { it is ModelEvent.ToolCallDelta }) && (feature != "stream" || observedSse)
             checks += CapabilityCheckResult(capability, if (verified) CapabilityCheckStatus.VERIFIED else CapabilityCheckStatus.FAILED, result.httpStatus)
@@ -88,7 +94,7 @@ class GoogleGeminiAdapter(
         }
         checks[0] = CapabilityCheckResult(CapabilityCheck.METADATA, metaStatus)
         return report.copy(supportsStream = verified(CapabilityCheck.STREAM), supportsTools = verified(CapabilityCheck.TOOLS),
-            supportsImages = verified(CapabilityCheck.IMAGE), charged = charged, checks = checks,
+            supportsImages = verified(CapabilityCheck.IMAGE), charged = charged, checks = checks, error = probeError,
             source = GoogleGeminiEndpoint.formatProbeSource(checks, actual), status = when {
                 actual.isEmpty() -> CapabilityProbeStatus.PROFILE_ONLY
                 actual.all { it.status == CapabilityCheckStatus.VERIFIED } -> CapabilityProbeStatus.SUCCEEDED
@@ -106,11 +112,10 @@ class GoogleGeminiAdapter(
             val cap = probeOutputTokenLimit(profile.outputLimitMode, profile.outputLimit, 128)
             val request = ModelRequest(profile.modelId, listOf(ChatMessage("user", "Reply with ok.")), stream = false,
                 parameters = probeParameters(configured, cap), outputTokenLimit = cap, operationId = operationId)
-            val outcome = withTimeout(15_000) { execute(request, secret, {}) { charged = true } }
+            val outcome = withTimeoutOrNull(15_000) { execute(request, secret, {}) { charged = true } }
+                ?: Outcome(ProviderConnectionErrorCode.TIMEOUT)
             outcome.code?.let { ProviderConnectionResult.Failure(it, outcome.httpStatus, retryable(it), charged) }
                 ?: ProviderConnectionResult.Success((System.nanoTime() - start) / 1_000_000)
-        } catch (_: TimeoutCancellationException) {
-            ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, retryable = true, charged = charged)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { ProviderConnectionResult.Failure(ProviderConnectionErrorCode.CONFIG_INVALID, retryable = false, charged = charged) }
     }
@@ -240,8 +245,11 @@ class GoogleGeminiAdapter(
         catch (_: RedactionBufferLimitExceeded) { Outcome(ProviderConnectionErrorCode.UNKNOWN, observedStatus) }
         catch (error: ProviderHttpResponseException) { Outcome(httpCode(error.httpStatus), error.httpStatus) }
         catch (_: SSLException) { Outcome(ProviderConnectionErrorCode.TLS_FAILURE, eventCode = if (sent) "UNKNOWN_OUTCOME" else null) }
-        catch (_: SocketTimeoutException) { Outcome(ProviderConnectionErrorCode.TIMEOUT, eventCode = if (sent) "UNKNOWN_OUTCOME" else null) }
-        catch (_: java.io.IOException) { Outcome(ProviderConnectionErrorCode.NETWORK_UNREACHABLE, eventCode = if (sent) "UNKNOWN_OUTCOME" else null) }
+        catch (error: java.io.IOException) {
+            val code = if (error.isProviderTransportTimeout()) ProviderConnectionErrorCode.TIMEOUT
+                else ProviderConnectionErrorCode.NETWORK_UNREACHABLE
+            Outcome(code, eventCode = if (sent) "UNKNOWN_OUTCOME" else null)
+        }
         catch (_: IllegalArgumentException) { Outcome(if (sent) ProviderConnectionErrorCode.INVALID_RESPONSE else ProviderConnectionErrorCode.CONFIG_INVALID, observedStatus) }
         catch (_: Exception) { Outcome(if (sent) ProviderConnectionErrorCode.INVALID_RESPONSE else ProviderConnectionErrorCode.CONFIG_INVALID, observedStatus) }
         if (!usageSent) parser?.latestUsage?.let { emit(it) }
@@ -283,7 +291,7 @@ class GoogleGeminiAdapter(
         private fun httpCode(status: Int): ProviderConnectionErrorCode = when (status) {
             401, 403 -> ProviderConnectionErrorCode.AUTH_FAILED
             404 -> ProviderConnectionErrorCode.MODEL_NOT_FOUND
-            408 -> ProviderConnectionErrorCode.TIMEOUT
+            408, 504 -> ProviderConnectionErrorCode.TIMEOUT
             429 -> ProviderConnectionErrorCode.RATE_LIMITED
             in 300..399, 405 -> ProviderConnectionErrorCode.ENDPOINT_UNSUPPORTED
             else -> ProviderConnectionErrorCode.PROVIDER_REJECTED

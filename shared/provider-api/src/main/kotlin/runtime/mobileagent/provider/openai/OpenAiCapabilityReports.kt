@@ -15,6 +15,9 @@ import runtime.mobileagent.provider.CapabilityCheckResult
 import runtime.mobileagent.provider.CapabilityCheckStatus
 import runtime.mobileagent.provider.CapabilityProbeStatus
 import runtime.mobileagent.provider.CapabilityReport
+import runtime.mobileagent.provider.ProviderConnectionErrorCode
+import runtime.mobileagent.provider.ProviderConnectionResult
+import runtime.mobileagent.provider.isProviderTransportTimeout
 
 internal data class OpenAiFeatureProbeResult(
     val summary: String,
@@ -22,7 +25,37 @@ internal data class OpenAiFeatureProbeResult(
     val charged: Boolean,
     val httpStatus: Int? = null,
     val status: CapabilityCheckStatus = CapabilityCheckStatus.FAILED,
+    val error: ProviderConnectionErrorCode? = probeHttpError(httpStatus),
 )
+
+internal fun probeHttpError(status: Int?): ProviderConnectionErrorCode? =
+    if (status == 408 || status == 504) ProviderConnectionErrorCode.TIMEOUT else null
+
+internal fun openAiConnectionIoFailure(error: java.io.IOException): ProviderConnectionResult.Failure =
+    if (error.isProviderTransportTimeout()) {
+        ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, retryable = true, charged = true)
+    } else {
+        ProviderConnectionResult.Failure(ProviderConnectionErrorCode.NETWORK_UNREACHABLE, retryable = true)
+    }
+
+internal fun timedOutFeature() = OpenAiFeatureProbeResult(
+    "timeout", supported = false, charged = true, status = CapabilityCheckStatus.UNKNOWN,
+    error = ProviderConnectionErrorCode.TIMEOUT,
+)
+
+// Keep completed checks, but a timeout leaves the cost of the last POST unknown.
+internal suspend fun probeOpenAiFeatures(
+    check: suspend (ProbeFeature) -> OpenAiFeatureProbeResult,
+): List<OpenAiFeatureProbeResult> {
+    var timedOut = false
+    return listOf(ProbeFeature.STREAM, ProbeFeature.TOOLS, ProbeFeature.IMAGE).map { feature ->
+        if (timedOut) {
+            OpenAiFeatureProbeResult("not-run", false, false, status = CapabilityCheckStatus.NOT_RUN)
+        } else {
+            check(feature).also { timedOut = it.error == ProviderConnectionErrorCode.TIMEOUT }
+        }
+    }
+}
 
 /** Pure report mapping; each transport retains its own probe requests and failure handling. */
 internal fun openAiProfileReport(

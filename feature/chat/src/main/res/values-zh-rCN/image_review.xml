@@ -1,0 +1,14 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="chat_review_images">查看 %1$d 张</string>
+    <string name="chat_image_position">第 %1$d 张，共 %2$d 张</string>
+    <string name="chat_image_info">%1$s · %2$d KiB · 预览仅供核对，原图将按此顺序发送</string>
+    <string name="chat_image_done">完成</string>
+    <string name="chat_no_preview">暂无预览</string>
+    <string name="chat_image_previous">上一张</string>
+    <string name="chat_image_next">下一张</string>
+    <string name="chat_image_earlier">向前移</string>
+    <string name="chat_image_later">向后移</string>
+    <string name="chat_image_zoom">放大或还原</string>
+</resources>

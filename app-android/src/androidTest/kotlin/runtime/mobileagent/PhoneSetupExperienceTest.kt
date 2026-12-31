@@ -51,6 +51,26 @@ class PhoneSetupExperienceTest {
         }
     }
 
+    @Test fun pluralEnglishTermsOpenTheSpecificEntryInChinese() {
+        var skills = 0
+        compose.setContent {
+            AppLocalizedResources("zh-CN") {
+                SettingsScreen(SettingsUiState(), SettingsActions(onOpenSkills = { skills++ }))
+            }
+        }
+        val find = compose.onNodeWithTag("settings.find")
+        find.performTextReplacement("skills")
+        compose.onNodeWithTag("settings.open.features").assertDoesNotExist()
+        compose.onNodeWithTag("settings.skills").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, skills) }
+        for (term in listOf("providers", "models", "API keys")) {
+            find.performTextReplacement(term)
+            compose.onNodeWithTag("settings.models").assertExists()
+        }
+        find.performTextReplacement("agents")
+        compose.onNodeWithTag("settings.agents").assertExists()
+    }
+
     @Test fun searchOnlyUsesDirectoryTextAndArchiveOpensDirectly() {
         var opened = 0
         compose.setContent {
@@ -68,6 +88,49 @@ class PhoneSetupExperienceTest {
         compose.runOnIdle { assertEquals(0, opened) }
         compose.onNodeWithTag("settings.archive").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, opened) }
+    }
+
+    @Test fun searchNarrowsIndividualControlsAndOpensMatchingDestinationsDirectly() {
+        val destinations = mutableListOf<String>()
+        val mcp = mutableStateOf(false)
+        compose.setContent {
+            AppLocalizedResources("en-US") {
+                SettingsScreen(
+                    SettingsUiState(language = "en-US", mcpEntryEnabled = mcp.value),
+                    SettingsActions(
+                        onOpenKnowledge = { destinations += "knowledge" },
+                        onOpenSkills = { destinations += "skills" },
+                        onOpenAnnouncements = { destinations += "news" },
+                        onOpenMcpSettings = { destinations += "mcp" },
+                    ),
+                    notificationSettings = { androidx.compose.material3.Text("Notification controls") },
+                )
+            }
+        }
+        val find = compose.onNodeWithTag("settings.find")
+        find.performTextReplacement("language")
+        compose.onNodeWithText("Language").assertExists()
+        compose.onNodeWithText("Theme").assertDoesNotExist()
+        compose.onNodeWithText("Notification controls").assertDoesNotExist()
+        find.performTextReplacement("主题")
+        compose.onNodeWithText("Theme").assertExists()
+        compose.onNodeWithText("Language").assertDoesNotExist()
+        find.performTextReplacement("notification")
+        compose.onNodeWithText("Notification controls").assertExists()
+        compose.onNodeWithText("Theme").assertDoesNotExist()
+        find.performTextReplacement("MCP")
+        compose.onNodeWithTag("settings.mcp").performScrollTo().performClick()
+        compose.onNodeWithTag("settings.feature_entry").assertExists()
+        compose.runOnIdle { assertEquals(emptyList<String>(), destinations); mcp.value = true }
+        compose.onNodeWithTag("settings.section.back").performScrollTo().performClick()
+        for ((term, destination) in listOf(
+            "knowledge" to "knowledge", "技能" to "skills", "news" to "news", "MCP" to "mcp",
+        )) {
+            find.performTextReplacement(term)
+            compose.onNodeWithTag("settings.open.features").assertDoesNotExist()
+            compose.onNodeWithTag("settings.$destination").performScrollTo().performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf("knowledge", "skills", "news", "mcp"), destinations) }
     }
 
     @Test fun phoneShortcutsOpenOnlyTheirPageAndNeverRequestAccess() {

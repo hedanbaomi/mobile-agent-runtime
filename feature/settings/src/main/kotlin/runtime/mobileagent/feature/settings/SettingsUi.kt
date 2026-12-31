@@ -374,7 +374,9 @@ fun SettingsScreen(
             null -> SettingsHome(
                 actions, find, { find = it }, { page = it },
                 phone = { PhoneControlOverview(state, state.channelSummary(zh)) { page = it } },
-                appearance = { AppearanceSettings(state, actions, zh, notificationSettings) },
+                mcpEnabled = state.mcpEntryEnabled,
+                notificationsAvailable = notificationSettings != null,
+                appearance = { AppearanceSettings(state, actions, zh, notificationSettings, it) },
             )
             SettingsSection.CHANNEL -> AuthoritySettingsCard(state, actions, zh, Modifier)
             SettingsSection.SCREEN -> ScreenObservationCard(state, actions, state.channelSummary(zh)) {
@@ -400,34 +402,40 @@ fun SettingsScreen(
 
 @Composable
 private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
-    notificationSettings: (@Composable () -> Unit)?) {
+    notificationSettings: (@Composable () -> Unit)?,
+    controls: List<AppearanceControl>,
+) {
     var languageMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
-    DirectoryHeading(R.string.sett_appearance_language)
+    if (controls.size > 1) DirectoryHeading(R.string.sett_appearance_language)
     Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val systemLabel = if (zh) "跟随系统" else "System"
-            val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
-            val preference = state.languagePreference ?: state.language
-            val languageLabel = languageChoices.firstOrNull { it.first == preference }?.second ?: preference
-            SelectorRow(if (zh) "语言" else "Language", languageLabel, { languageMenu = true }) {
-                DropdownMenu(languageMenu, { languageMenu = false }) {
-                    languageChoices.forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
+            if (AppearanceControl.LANGUAGE in controls) {
+                val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
+                val preference = state.languagePreference ?: state.language
+                val languageLabel = languageChoices.firstOrNull { it.first == preference }?.second ?: preference
+                SelectorRow(if (zh) "语言" else "Language", languageLabel, { languageMenu = true }) {
+                    DropdownMenu(languageMenu, { languageMenu = false }) {
+                        languageChoices.forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
+                        }
                     }
                 }
             }
-            val themeChoices = listOf("system" to systemLabel, "light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff")
-            val themeLabel = if (state.themeMode == "system") systemLabel
-                else themeChoices.firstOrNull { it.first == state.themeMode }?.second ?: state.themeMode
-            SelectorRow(if (zh) "主题" else "Theme", themeLabel, { themeMenu = true }) {
-                DropdownMenu(themeMenu, { themeMenu = false }) {
-                    themeChoices.forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
+            if (AppearanceControl.THEME in controls) {
+                val themeChoices = listOf("system" to systemLabel, "light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff")
+                val themeLabel = if (state.themeMode == "system") systemLabel
+                    else themeChoices.firstOrNull { it.first == state.themeMode }?.second ?: state.themeMode
+                SelectorRow(if (zh) "主题" else "Theme", themeLabel, { themeMenu = true }) {
+                    DropdownMenu(themeMenu, { themeMenu = false }) {
+                        themeChoices.forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
+                        }
                     }
                 }
             }
-            notificationSettings?.invoke()
+            if (AppearanceControl.NOTIFICATIONS in controls) notificationSettings?.invoke()
         }
     }
 }

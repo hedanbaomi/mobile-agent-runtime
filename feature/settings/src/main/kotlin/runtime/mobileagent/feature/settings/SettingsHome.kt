@@ -43,9 +43,21 @@ internal enum class SettingLink(val title: Int, val hint: Int, val tag: String, 
     PRIVACY(R.string.sett_privacy_diagnostics, R.string.sett_privacy_hint, "settings.open.privacy", R.string.find_privacy),
     BACKUP(R.string.sett_data_backup, R.string.sett_backup_hint, "settings.open.backup", R.string.find_backup),
     ARCHIVE(R.string.sett_archived_conversations, R.string.sett_archive_hint, "settings.archive", R.string.find_archive),
+    KNOWLEDGE(R.string.sett_entry_knowledge, R.string.sett_knowledge_hint, "settings.knowledge", R.string.find_knowledge),
+    SKILLS(R.string.sett_entry_skills, R.string.sett_skills_hint, "settings.skills", R.string.find_skills),
+    NEWS(R.string.sett_entry_news, R.string.sett_news_hint, "settings.news", R.string.find_news),
+    MCP(R.string.sett_entry_mcp, R.string.sett_mcp_hint, "settings.mcp", R.string.find_mcp),
     FEATURES(R.string.sett_feature_entry, R.string.sett_features_hint, "settings.open.features", R.string.find_features),
     ABOUT(R.string.about_title, R.string.sett_about_hint, "settings.open_about", R.string.find_about),
 }
+
+internal enum class AppearanceControl(val terms: Int) {
+    LANGUAGE(R.string.find_language),
+    THEME(R.string.find_theme),
+    NOTIFICATIONS(R.string.find_notifications),
+}
+
+private val featureShortcuts = setOf(SettingLink.KNOWLEDGE, SettingLink.SKILLS, SettingLink.NEWS, SettingLink.MCP)
 
 internal fun matchesSetting(query: String, vararg labels: String): Boolean {
     val searchable = labels.joinToString(" ").lowercase().filterNot(Char::isWhitespace)
@@ -59,7 +71,9 @@ internal fun SettingsHome(
     updateQuery: (String) -> Unit,
     select: (SettingsSection) -> Unit,
     phone: @Composable () -> Unit,
-    appearance: @Composable () -> Unit,
+    mcpEnabled: Boolean,
+    notificationsAvailable: Boolean,
+    appearance: @Composable (List<AppearanceControl>) -> Unit,
 ) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -95,6 +109,10 @@ internal fun SettingsHome(
             SettingLink.PRIVACY -> select(SettingsSection.PRIVACY)
             SettingLink.BACKUP -> select(SettingsSection.BACKUP)
             SettingLink.ARCHIVE -> actions.onOpenArchivedConversations()
+            SettingLink.KNOWLEDGE -> actions.onOpenKnowledge()
+            SettingLink.SKILLS -> actions.onOpenSkills()
+            SettingLink.NEWS -> actions.onOpenAnnouncements()
+            SettingLink.MCP -> if (mcpEnabled) actions.onOpenMcpSettings() else select(SettingsSection.FEATURES)
             SettingLink.FEATURES -> select(SettingsSection.FEATURES)
             SettingLink.ABOUT -> actions.onOpenAbout()
         }
@@ -103,20 +121,23 @@ internal fun SettingsHome(
         DirectoryHeading(R.string.sett_setup)
         LinkGroup(listOf(SettingLink.MODELS, SettingLink.AGENTS), open, numbered = true)
         phone()
-        appearance()
+        appearance(AppearanceControl.entries)
         DirectoryHeading(R.string.sett_more)
         LinkGroup(listOf(SettingLink.SEARCH, SettingLink.PROMPT, SettingLink.PRIVACY,
             SettingLink.BACKUP, SettingLink.FEATURES, SettingLink.ABOUT), open, Modifier.testTag("settings.directory"))
         return
     }
-    val results = SettingLink.entries.filter {
+    val matches = SettingLink.entries.filter {
         matchesSetting(query, stringResource(it.title), stringResource(it.hint), stringResource(it.terms))
     }
-    val showAppearance = matchesSetting(query, stringResource(R.string.sett_appearance_language),
-        stringResource(R.string.find_appearance))
+    val results = if (matches.any { it in featureShortcuts }) matches - SettingLink.FEATURES else matches
+    val controls = AppearanceControl.entries.filter {
+        (it != AppearanceControl.NOTIFICATIONS || notificationsAvailable) &&
+            matchesSetting(query, stringResource(it.terms))
+    }
     if (results.isNotEmpty()) LinkGroup(results, open)
-    if (showAppearance) appearance()
-    if (results.isEmpty() && !showAppearance) {
+    if (controls.isNotEmpty()) appearance(controls)
+    if (results.isEmpty() && controls.isEmpty()) {
         Text(stringResource(R.string.sett_find_empty), Modifier.testTag("settings.find.empty"),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

@@ -91,11 +91,15 @@ class GuidedSetupJourneyDeviceTest {
             fill("provider.credential", UUID.randomUUID().toString())
             fill("provider.modelId", "conversation-fixture")
             await("provider.save").performClick()
+            // The editor receipt belongs to the destination ViewModel, not the old Activity.
+            compose.activityRule.scenario.recreate()
             compose.waitUntil(15_000) {
                 !displayed("provider.editor.page") && displayed("chat.setup.next") &&
                     compose.onAllNodesWithText(compose.activity.getString(R.string.chat_setup_agent_action))
                         .fetchSemanticsNodes().isNotEmpty()
             }
+            assertEquals(1, container.profiles.listProviders().size)
+            assertEquals("conversation-fixture", container.profiles.listModels().single().modelId)
             assertTrue(server.requests.isEmpty())
             await("chat.setup.next").performClick()
             await("agents.editor.name")

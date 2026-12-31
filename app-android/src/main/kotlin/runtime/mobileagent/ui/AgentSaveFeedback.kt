@@ -13,11 +13,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
-import runtime.mobileagent.R
 
 /** Only a long save needs a visible progress window. A started commit cannot be discarded. */
 @Composable
-internal fun AgentSaveFeedback(saving: State<Boolean>, shell: ShellDraftState) {
+internal fun EditorSaveFeedback(saving: State<Boolean>, shell: ShellDraftState, @androidx.annotation.StringRes message: Int) {
     DisposableEffect(saving, shell) {
         shell.watchWrite(saving)
         onDispose { shell.releaseWrite(saving) }
@@ -36,7 +35,7 @@ internal fun AgentSaveFeedback(saving: State<Boolean>, shell: ShellDraftState) {
             Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(16.dp))
-                Text(stringResource(R.string.agent_saving))
+                Text(stringResource(message))
             }
         }
     }

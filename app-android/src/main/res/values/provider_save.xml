@@ -1,0 +1,9 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_saving">Saving provider…</string>
+    <string name="provider_storage_failure">Could not save. Check device storage and try again.</string>
+    <string name="provider_saved_name">Saved %1$s.</string>
+    <string name="provider_saved_model">Saved %1$s / %2$s. Capabilities have not been checked.</string>
+    <string name="provider_cleanup_deferred">The previous key was retained because its references could not be checked. Retry cleanup after checking device storage.</string>
+</resources>

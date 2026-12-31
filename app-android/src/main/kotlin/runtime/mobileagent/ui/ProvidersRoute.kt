@@ -17,15 +17,16 @@ import kotlinx.coroutines.withContext
 import runtime.mobileagent.MobileAgentApp
 
 @Composable
-internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
+internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: ShellDraftState,
     onRequestEditorClose: () -> Unit, onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
     onShellDetail: (String, String?, (() -> Unit)?) -> Unit,
     onOpenMcp: () -> Unit, startSetup: Boolean, consumeSetup: () -> Unit, onConfigured: () -> Unit,
 ) {
     val vm: runtime.mobileagent.ProvidersViewModel = viewModel(viewModelStoreOwner = entry)
+    EditorSaveFeedback(vm.saving, shell, runtime.mobileagent.R.string.provider_saving)
     var resumeTick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        vm.reload()
+        if (!vm.saving.value) vm.reload()
         resumeTick++
     }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
@@ -35,11 +36,29 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
     var providerBaseline by rememberSaveable(stateSaver = providerDraftSaver) { mutableStateOf(runtime.mobileagent.feature.providers.ProviderDraft()) }
     var providerError by rememberSaveable { mutableStateOf<String?>(null) }
     var probeModelId by rememberSaveable { mutableStateOf<String?>(null) }
+    val receipt = vm.editorResult.value
+    LaunchedEffect(receipt) {
+        if (receipt == null) return@LaunchedEffect
+        vm.editorResult.value = null
+        if (receipt.providerId == null) {
+            providerError = vm.status.value
+        } else {
+            val continueSetup = guided && receipt.configuredChat
+            guided = false
+            editorOpen = false
+            providerDraft = providerDraft.copy(apiKey = "")
+            providerBaseline = providerDraft
+            providerError = null
+            selectedProviderId = receipt.providerId
+            onEditorState(AppRoutes.PROVIDERS, false, null)
+            if (continueSetup) onConfigured()
+        }
+    }
     val providers = vm.providers.toList()
     val models = vm.models.toList()
     val selectedId = selectedProviderId?.takeIf { id -> providers.any { it.id == id } } ?: providers.firstOrNull()?.id
     val dirty = editorOpen && providerDraft != providerBaseline
-    val discard = remember(vm) { { guided = false; editorOpen = false; providerDraft = providerDraft.copy(apiKey = ""); providerError = null } }
+    val discard = remember(vm) { { vm.endEdit(); guided = false; editorOpen = false; providerDraft = providerDraft.copy(apiKey = ""); providerError = null } }
     LaunchedEffect(dirty) { onEditorState(AppRoutes.PROVIDERS, dirty, discard) }
     LaunchedEffect(editorOpen, providerDraft.id, providerDraft.modelProfileId, chinese) {
         if (editorOpen) {
@@ -100,24 +119,31 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
     )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
         onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
-        onDraftChange = { nextDraft ->
+        onDraftChange = change@{ nextDraft ->
+            if (vm.saving.value || vm.editorResult.value != null) return@change
             if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
             if (providerDraft.tools != nextDraft.tools) vm.recordCapabilityToggle("tools", nextDraft.tools)
             providerDraft = nextDraft
             providerError = null
         },
         onOpenEditor = { id ->
-            providerDraft = providerDraftFrom(providers.firstOrNull { it.id == id }, null)
+            val provider = providers.firstOrNull { it.id == id }
+            vm.beginEdit(provider, null)
+            providerDraft = providerDraftFrom(provider, null)
             providerBaseline = providerDraft; providerError = null; editorOpen = true
         },
         onCloseEditor = onRequestEditorClose,
-        onSave = {
+        onSave = submit@{
+            if (vm.saving.value || vm.editorResult.value != null || vm.busy.value) return@submit
             val savingModel = providerDraft.modelId.isNotBlank() || providerDraft.modelProfileId != null
             val role = if (savingModel) runCatching { runtime.mobileagent.domain.ModelRole.valueOf(providerDraft.role.trim().uppercase()) }.getOrNull()
                 else runtime.mobileagent.domain.ModelRole.CHAT
             if (savingModel && role == null) {
                 providerError = if (chinese) "模型角色必须是 CHAT、VISION、EMBEDDING 或 RERANKER。" else "Model role must be CHAT, VISION, EMBEDDING, or RERANKER."
-            } else if (vm.saveDraft(runtime.mobileagent.ProviderDraft(
+            } else {
+                providerError = null
+                vm.clearProbe()
+                vm.saveFromEditor(runtime.mobileagent.ProviderDraft(
                     providerId = providerDraft.id, modelProfileId = providerDraft.modelProfileId,
                     name = providerDraft.name, baseUrl = providerDraft.baseUrl, apiFormat = providerDraft.apiFormat,
                     modelId = providerDraft.modelId,
@@ -128,28 +154,18 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
                             .filter { it !in setOf("image", "tools") }.forEach(::add)
                     }, parametersJson = providerDraft.parametersJson, contextLimit = providerDraft.contextLimit,
                     outputLimit = providerDraft.outputLimit,
-                outputLimitMode = runtime.mobileagent.domain.OutputLimitMode.valueOf(providerDraft.outputLimitMode),
-                contextLimitMode = runtime.mobileagent.domain.ContextLimitMode.valueOf(providerDraft.contextLimitMode),
-                contextWindowValue = providerDraft.contextWindowValue,
-            ))) {
-                editorOpen = false; providerDraft = providerDraft.copy(apiKey = ""); providerBaseline = providerDraft
-                providerError = null
-                // The list captured before save cannot contain a freshly inserted provider.
-                selectedProviderId = providerDraft.id ?: vm.providers.firstOrNull { created ->
-                    providers.none { it.id == created.id }
-                }?.id
-                vm.clearProbe()
-                if (guided && savingModel && role == runtime.mobileagent.domain.ModelRole.CHAT) {
-                    onEditorState(AppRoutes.PROVIDERS, false, null)
-                    onConfigured()
-                }
-                guided = false
-            } else if (vm.status.value.isNotBlank()) providerError = vm.status.value
+                    outputLimitMode = runtime.mobileagent.domain.OutputLimitMode.valueOf(providerDraft.outputLimitMode),
+                    contextLimitMode = runtime.mobileagent.domain.ContextLimitMode.valueOf(providerDraft.contextLimitMode),
+                    contextWindowValue = providerDraft.contextWindowValue,
+                ))
+            }
         },
         onDelete = { selectedId?.let(vm::deleteProvider); selectedProviderId = null; vm.clearProbe() },
         onEditModel = { id ->
             val model = models.firstOrNull { it.id == id }
-            providerDraft = providerDraftFrom(providers.firstOrNull { it.id == model?.providerId }, model)
+            val provider = providers.firstOrNull { it.id == (model?.providerId ?: selectedId) }
+            vm.beginEdit(provider, model)
+            providerDraft = providerDraftFrom(provider, model)
             providerBaseline = providerDraft; providerError = null; editorOpen = true
         },
         onDeleteModel = vm::deleteModel,

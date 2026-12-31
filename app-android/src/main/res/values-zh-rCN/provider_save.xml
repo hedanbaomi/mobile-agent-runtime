@@ -1,0 +1,9 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_saving">正在保存服务商…</string>
+    <string name="provider_storage_failure">保存失败，请检查设备存储后重试。</string>
+    <string name="provider_saved_name">已保存 %1$s。</string>
+    <string name="provider_saved_model">已保存 %1$s / %2$s。能力尚未验证。</string>
+    <string name="provider_cleanup_deferred">旧密钥仍保留，引用检查失败。请检查设备存储后重试回收。</string>
+</resources>

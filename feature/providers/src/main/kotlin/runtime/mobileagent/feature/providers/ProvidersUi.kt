@@ -389,10 +389,10 @@ data class ProvidersActions(
     val onDelete: () -> Unit = {},
     val onEditModel: (String?) -> Unit = {},
     val onDeleteModel: (String) -> Unit = {},
-    val onProbe: () -> Unit = {},
+    val onProbe: (String) -> Unit = {},
     val onCloseProbe: () -> Unit = {},
     val onOpenMcpSettings: () -> Unit = {},
-    val onTestConnection: () -> Unit = {},
+    val onTestConnection: (String) -> Unit = {},
 )
 
 @Composable
@@ -410,8 +410,11 @@ fun ProvidersScreen(
     }
     var deleteProviderId by remember { mutableStateOf<String?>(null) }
     var deleteModelId by remember { mutableStateOf<String?>(null) }
-    var probeRequested by remember { mutableStateOf(false) }
-    var connectionRequested by remember { mutableStateOf(false) }
+    val destination = state.providers.singleOrNull { it.id == state.selectedProviderId }
+    var requested by remember(destination?.id, destination?.baseUrl, destination?.apiFormat) {
+        mutableStateOf<ProbeOperation?>(null)
+    }
+    val connectionRequested = requested == ProbeOperation.CONNECTION
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         val wide = maxWidth >= 720.dp
         if (wide) {
@@ -423,8 +426,8 @@ fun ProvidersScreen(
                         actions,
                         onRequestDeleteProvider = { deleteProviderId = it },
                         onRequestDeleteModel = { deleteModelId = it },
-                        onRequestConnection = { connectionRequested = true },
-                        onRequestProbe = { probeRequested = true },
+                        onRequestConnection = { requested = ProbeOperation.CONNECTION },
+                        onRequestProbe = { requested = ProbeOperation.CAPABILITY },
                         zh = zh,
                     )
                 }
@@ -437,8 +440,8 @@ fun ProvidersScreen(
                     actions,
                     onRequestDeleteProvider = { deleteProviderId = it },
                     onRequestDeleteModel = { deleteModelId = it },
-                    onRequestConnection = { connectionRequested = true },
-                    onRequestProbe = { probeRequested = true },
+                    onRequestConnection = { requested = ProbeOperation.CONNECTION },
+                    onRequestProbe = { requested = ProbeOperation.CAPABILITY },
                     zh = zh,
                 )
             }
@@ -447,36 +450,9 @@ fun ProvidersScreen(
     if (state.editorOpen) ProviderEditorDialog(state, actions, zh)
     if (state.probe.phase != ProbePhase.IDLE) ProbeDialog(state.probe, actions.onCloseProbe, zh)
     if (connectionRequested) {
-        ProviderAlertDialog(
-            onDismissRequest = { connectionRequested = false },
-            title = { Text(stringResource(R.string.ui_test_provider_connection_1033d112)) },
-            text = {
-                Text(
-                    if (zh) {
-                        "按当前配置发送一次最小请求，可能收费。"
-                    } else {
-                        "Send one minimal request using this configuration. Provider charges may apply."
-                    },
-                )
-            },
-            confirmButton = {
-                Button(onClick = { connectionRequested = false; actions.onTestConnection() }) {
-                    Text(stringResource(R.string.ui_test_connection_00a680a7))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { connectionRequested = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) }
-            },
-        )
-    }
-    if (probeRequested) {
-        ProviderAlertDialog(
-            onDismissRequest = { probeRequested = false },
-            title = { Text(stringResource(R.string.ui_run_provider_probe_0d20bf18)) },
-            text = { Text(stringResource(R.string.ui_connection_streaming_tools_and_images_may_5e7ca12d)) },
-            confirmButton = { Button(onClick = { probeRequested = false; actions.onProbe() }) { Text(stringResource(R.string.ui_run_probe_505e98f3)) } },
-            dismissButton = { TextButton(onClick = { probeRequested = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
-        )
+        ProviderCheckDialog(ProbeOperation.CONNECTION, state, actions) { requested = null }
+    } else if (requested == ProbeOperation.CAPABILITY) {
+        ProviderCheckDialog(ProbeOperation.CAPABILITY, state, actions) { requested = null }
     }
     deleteProviderId?.let { providerId ->
         val name = state.providers.firstOrNull { it.id == providerId }?.name.orEmpty()
@@ -969,7 +945,7 @@ private fun ProviderRolePicker(draft: ProviderDraft, actions: ProvidersActions) 
 }
 
 @Composable
-private fun roleLabel(role: ModelRole) = stringResource(
+internal fun roleLabel(role: ModelRole) = stringResource(
     when (role) {
         ModelRole.CHAT -> R.string.provider_role_chat
         ModelRole.VISION -> R.string.provider_role_vision
@@ -1100,6 +1076,9 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                }
+                if (probe.error == ProviderConnectionErrorCode.CONFIG_INVALID) {
+                    Text(stringResource(R.string.provider_confirm_again), modifier = Modifier.padding(top = 8.dp))
                 }
                 if (probe.charged && probe.phase != ProbePhase.RUNNING) {
                     Text(

@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_connection_cost">Send one minimal request using this configuration. Provider charges may apply.</string>
+    <string name="provider_choose_model">Choose the model to test</string>
+    <string name="provider_confirm_again">Check the latest provider and model settings before confirming again.</string>
+</resources>

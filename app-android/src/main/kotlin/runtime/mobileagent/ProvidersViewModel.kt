@@ -274,7 +274,6 @@ class ProvidersViewModel @JvmOverloads constructor(
                 viewModelScope.launch {
                     val value = refreshContextWindow(provider, model)
                     if (value != null && savedGeneration == probeGeneration) {
-                        runCatching { reload() }
                         status.value = "已保存。上下文窗口：$value tokens（服务商目录）。"
                     }
                 }
@@ -356,16 +355,22 @@ class ProvidersViewModel @JvmOverloads constructor(
         } catch (error: Exception) { status.value = SecretRedactor.redact(error.message ?: "删除失败。") }
     }
 
+    private fun selection(modelId: String): ProviderCheckSelection {
+        val model = models.singleOrNull { it.id == modelId }
+        return ProviderCheckSelection(providers.singleOrNull { it.id == model?.providerId }, model)
+    }
+
     /** Requires a separate UI confirmation because even a minimal chat may be billed. */
-    fun testConnection(modelId: String, approved: Boolean) {
+    fun testConnection(modelId: String, approved: Boolean, confirmed: ProviderCheckSelection = selection(modelId)) {
         if (!approved) return
         probeJob?.cancel()
         probeJob = null
         val generation = ++probeGeneration
         val model = app.container.profiles.getModel(modelId)
-        val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
+        val provider = confirmed.currentProvider(app.container.profiles, model)
         if (model == null || provider == null) {
-            probeState.value = probeState.value.copy(
+            reload()
+            probeState.value = ProviderProbeUiState(
                 phase = ProbePhase.FAILURE,
                 operation = ProbeOperation.CONNECTION,
                 providerId = provider?.id,
@@ -458,15 +463,16 @@ class ProvidersViewModel @JvmOverloads constructor(
     }
 
     /** Requires a separate UI confirmation because capability checks may be billed. */
-    fun probe(modelId: String, approved: Boolean) {
+    fun probe(modelId: String, approved: Boolean, confirmed: ProviderCheckSelection = selection(modelId)) {
         if (!approved) return
         probeJob?.cancel()
         probeJob = null
         val generation = ++probeGeneration
         val model = app.container.profiles.getModel(modelId)
-        val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
+        val provider = confirmed.currentProvider(app.container.profiles, model)
         if (model == null || provider == null) {
-            probeState.value = probeState.value.copy(
+            reload()
+            probeState.value = ProviderProbeUiState(
                 phase = ProbePhase.FAILURE,
                 operation = ProbeOperation.CAPABILITY,
                 providerId = provider?.id,
@@ -641,13 +647,13 @@ class ProvidersViewModel @JvmOverloads constructor(
         // Public metadata has a separate lifetime: paid result/charged state and
         // editing availability must not depend on directory latency or storage.
         viewModelScope.launch {
-            if (refreshContextWindow(provider, model) != null) runCatching { reload() }
+            refreshContextWindow(provider, model)
         }
     }
 
     private suspend fun refreshContextWindow(provider: ProviderProfile, model: ModelProfile): Int? {
         if (model.contextLimitMode != ContextLimitMode.AUTO || model.contextWindowValue != null) return null
-        return withContext(Dispatchers.IO) {
+        val saved = withContext(Dispatchers.IO) {
             val fact = try { ContextWindowProducer().metadata(
                 contextWindowTarget(provider.id, provider.baseUrl, model.modelId),
             ) { target ->
@@ -658,11 +664,12 @@ class ProvidersViewModel @JvmOverloads constructor(
                 }
             } } catch (_: kotlinx.coroutines.TimeoutCancellationException) { return@withContext null }
             if (fact.value == null) return@withContext null
-            val saved = runCatching { app.container.profiles.recordContextWindow(
+            runCatching { app.container.profiles.recordContextWindow(
                 model.id, fact.value, fact.source, fact.target, fact.checkedAt, model.revision,
             ) }.getOrNull()
-            saved?.contextWindowValue
         }
+        // Closing the check must not suppress a valid catalog result or re-read both tables on Main.
+        return publishContextWindow(providers, models, provider, model, saved)
     }
 
     private fun adapterFor(provider: ProviderProfile): runtime.mobileagent.provider.ModelAdapter =

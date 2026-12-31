@@ -339,10 +339,37 @@ class ProvidersViewModelConnectionDeviceTest {
     }
 
     @Test
+    fun staleConfirmationCannotSendToAnEditedProfileEvenWithTheSameId() {
+        val dispatches = AtomicInteger()
+        val (vm, id) = harness(
+            onTest = { dispatches.incrementAndGet(); error("unapproved connection") },
+            onProbe = { dispatches.incrementAndGet(); error("unapproved probe") },
+        )
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        val oldModel = vm.models.single { it.id == id }
+        val oldProvider = vm.providers.single { it.id == oldModel.providerId }
+        val displayed = ProviderCheckSelection(oldProvider, oldModel)
+        app.container.profiles.updateModel(oldModel.copy(modelId = "replacement", revision = oldModel.revision + 1))
+        vm.testConnection(id, approved = true, confirmed = displayed)
+        assertFalse(vm.busy.value)
+        assertEquals(ProviderConnectionErrorCode.CONFIG_INVALID, vm.probeState.value.error)
+        assertFalse(vm.probeState.value.charged)
+        assertEquals("replacement", vm.models.single { it.id == id }.modelId)
+        // A stale callback must also fail after a reload replaces the view model's list.
+        vm.clearProbe()
+        vm.probe(id, approved = true, confirmed = displayed)
+        assertFalse(vm.busy.value)
+        assertEquals(ProviderConnectionErrorCode.CONFIG_INVALID, vm.probeState.value.error)
+        assertFalse(vm.probeState.value.charged)
+        assertEquals(0, dispatches.get())
+    }
+
+    @Test
     fun savedAutoWindowUsesAdapterMetadataAndPersistsProvenance() {
+        val catalogReady = kotlinx.coroutines.CompletableDeferred<Unit>()
         val harness = harness(
             onTest = { error("Saving must not send a paid request") },
-            onMetadata = { metadata(it) },
+            onMetadata = { catalogReady.await(); metadata(it) },
         )
         val model = harness.vm.models.single { it.id == harness.modelId }
         val provider = harness.vm.providers.single { it.id == model.providerId }
@@ -350,7 +377,12 @@ class ProvidersViewModelConnectionDeviceTest {
             providerId = provider.id, modelProfileId = model.id, name = provider.name,
             baseUrl = provider.baseUrl, modelId = model.modelId,
         )))
+        // ProvidersRoute closes any lingering operation after the editor saves.
+        harness.vm.clearProbe()
+        val statusAfterSave = harness.vm.status.value
+        catalogReady.complete(Unit)
         waitUntil(harness.vm) { harness.vm.models.single { it.id == model.id }.contextWindowValue == 1000000 }
+        assertEquals(statusAfterSave, harness.vm.status.value)
         val saved = harness.vm.models.single { it.id == model.id }
         assertEquals(runtime.mobileagent.domain.ContextLimitSource.PROVIDER_METADATA, saved.contextWindowSource)
         assertEquals(runtime.mobileagent.domain.contextWindowTarget(provider.id, provider.baseUrl, model.modelId), saved.contextWindowTarget)

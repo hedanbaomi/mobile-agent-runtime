@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -92,6 +94,50 @@ class ProvidersTypedUiTest {
         compose.runOnIdle { uiState.value = uiState.value.copy(language = "en-US") }
         compose.onNodeWithText("HTTP sends the API key and content without encryption. Use a trusted proxy and network; prefer HTTPS when available.", useUnmergedTree = true)
             .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun multiModelChecksRequireTheDisplayedTargetEvenWhenTheListChanges() {
+        val alpha = ProviderModelUi("a", "alpha")
+        val zeta = ProviderModelUi("z", "zeta")
+        val ui = mutableStateOf(state(ProviderProbeUiState()).copy(models = listOf(alpha, zeta)))
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ProvidersScreen(
+                    state = ui.value,
+                    actions = ProvidersActions(
+                        onTestConnection = { calls.add("connection:$it") },
+                        onProbe = { calls.add("capability:$it") },
+                    ),
+                )
+            }
+        }
+        val confirm = compose.onNodeWithTag("provider.check.confirm")
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        confirm.assertIsNotEnabled()
+        compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(zeta, alpha)) }
+        confirm.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("connection:z"), calls) }
+
+        compose.onNodeWithTag("provider.capabilityProbe").performScrollTo().performClick()
+        confirm.assertIsNotEnabled()
+        compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(alpha)) }
+        confirm.assertIsNotEnabled()
+        compose.onNodeWithTag("provider.check.model.a").performScrollTo().performClick()
+        confirm.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("connection:z", "capability:a"), calls) }
+
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        compose.onNodeWithTag("provider.check.target").assertExists()
+        compose.runOnIdle {
+            val newProvider = ui.value.providers.single().copy(baseUrl = "https://other.invalid")
+            ui.value = ui.value.copy(providers = listOf(newProvider))
+        }
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(2, calls.size) }
     }
 
     @Test

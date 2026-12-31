@@ -98,6 +98,10 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
         deleteModelCount = deleteModelCount,
         deleteSnapshotCount = deleteSnapshotCount,
     )
+    fun displayedSelection(modelId: String) = runtime.mobileagent.ProviderCheckSelection(
+        providers.singleOrNull { it.id == selectedId },
+        selectedModels.singleOrNull { it.id == modelId },
+    )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
         onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
         onDraftChange = { nextDraft ->
@@ -153,20 +157,13 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean,
             providerBaseline = providerDraft; providerError = null; editorOpen = true
         },
         onDeleteModel = vm::deleteModel,
-        onProbe = {
-            val model = selectedModels.firstOrNull()
-            if (model == null) {
-                probeModelId = "__none__"
-                vm.probe("__missing-model__", approved = true)
-            } else {
-                probeModelId = model.id
-                vm.probe(model.id, approved = true)
-            }
+        onProbe = { modelId ->
+            probeModelId = modelId
+            vm.probe(modelId, approved = true, confirmed = displayedSelection(modelId))
         },
-        onTestConnection = {
-            val model = selectedModels.firstOrNull()
-            probeModelId = model?.id ?: "__missing-model__"
-            vm.testConnection(model?.id ?: "__missing-model__", approved = true)
+        onTestConnection = { modelId ->
+            probeModelId = modelId
+            vm.testConnection(modelId, approved = true, confirmed = displayedSelection(modelId))
         },
         onCloseProbe = { probeModelId = null; vm.clearProbe() }, onOpenMcpSettings = onOpenMcp,
     )

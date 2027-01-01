@@ -34,6 +34,7 @@ import runtime.mobileagent.provider.SecretRedactor
 import runtime.mobileagent.serialization.TransferConflictPolicy
 import runtime.mobileagent.serialization.TransferOptions
 import runtime.mobileagent.data.RootAuthorityRepository
+import runtime.mobileagent.data.SettingsRepository
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Locale
@@ -126,7 +127,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val degradedRootChannels: List<String> = emptyList(),
     )
 
-    private val runtimeFacts = mutableStateOf(SettingsRuntimeFacts())
+    private val runtimeFacts = mutableStateOf(
+        SettingsRuntimeFacts(globalRootPrompt = preferences.value.effectiveRootPrompt),
+    )
 
     /** Unread announcement count for the settings entry; loaded with [refreshRuntimeFacts]. */
     val noticeCount = mutableStateOf(0)
@@ -239,6 +242,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         licenseText = facts.licenseText.takeIf { it.isNotBlank() },
         error = error.value,
         globalRootPrompt = facts.globalRootPrompt,
+        promptFeedback = editDrafts.promptFeedback,
         globalRootPromptOverride = preferences.value.globalRootPromptOverride,
         globalRootPromptUnlocked = preferences.value.globalRootPromptUnlocked,
         globalRootPromptRevision = preferences.value.globalRootPromptRevision,
@@ -755,24 +759,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         refreshRuntimeFacts()
     }
 
-    fun unlockRootPrompt() {
-        app.container.settings.setGlobalRootPrompt(app.container.settings.get().globalRootPromptOverride, unlocked = true)
-        preferences.value = app.container.settings.get()
-        refreshRuntimeFacts()
+    fun unlockRootPrompt() = updateRootPrompt {
+        setGlobalRootPrompt(get().globalRootPromptOverride, unlocked = true)
     }
 
-    fun saveRootPrompt(text: String) {
-        app.container.settings.setGlobalRootPrompt(text, unlocked = true)
-        editDrafts.clear()
-        preferences.value = app.container.settings.get()
-        refreshRuntimeFacts()
-    }
+    fun saveRootPrompt(text: String) = updateRootPrompt { setGlobalRootPrompt(text, unlocked = true) }
 
-    fun restoreRootPrompt() {
-        app.container.settings.restoreDefaultGlobalRootPrompt()
-        editDrafts.clear()
-        preferences.value = app.container.settings.get()
-        refreshRuntimeFacts()
+    fun restoreRootPrompt() = updateRootPrompt { restoreDefaultGlobalRootPrompt() }
+
+    private fun updateRootPrompt(write: SettingsRepository.() -> Unit) {
+        viewModelScope.writeRootPrompt(editDrafts, {
+            app.container.settings.apply(write).get()
+        }) { saved ->
+            val current = preferences.value
+            preferences.value = saved.copy(theme = current.theme, locale = current.locale)
+            runtimeFacts.value = runtimeFacts.value.copy(globalRootPrompt = saved.effectiveRootPrompt)
+            refreshRuntimeFacts()
+        }
     }
 
     fun exportAgents(): List<Pair<String, String>> = app.container.agents.listOverviews().map { it.id to it.name }

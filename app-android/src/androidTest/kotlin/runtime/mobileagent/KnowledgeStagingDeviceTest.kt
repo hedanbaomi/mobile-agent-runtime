@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -33,9 +34,18 @@ class KnowledgeStagingDeviceTest {
     private val app get() = InstrumentationRegistry.getInstrumentation()
         .targetContext.applicationContext as MobileAgentApp
 
+    // The runner defers initialization to MainActivity. RESUMED can precede database readiness.
+    private suspend fun awaitHostReady() {
+        val state = withTimeout(30_000) {
+            app.hostInitialization.first { it != HostInitialization.INITIALIZING }
+        }
+        assertEquals(HostInitialization.READY, state)
+    }
+
     @Test
     fun zipPublishesAllChildrenThroughProductionCoordinatorAndWorker() = runBlocking {
         ActivityScenario.launch(MainActivity::class.java).use {
+            awaitHostReady()
             val token = UUID.randomUUID().toString().replace("-", "")
             val kb = app.container.knowledge.createKnowledgeBase("review-test-zip-" + token)
             assertEquals(AndroidModelPackLoader.DEFAULT_SPACE_ID, app.container.knowledge.embeddingSpaceId(kb))
@@ -66,6 +76,7 @@ class KnowledgeStagingDeviceTest {
     @Test
     fun identicalBasenamesFromDifferentSourcesRemainTwoPublishedMembers() = runBlocking {
         ActivityScenario.launch(MainActivity::class.java).use {
+            awaitHostReady()
             val token = UUID.randomUUID().toString().replace("-", "")
             val kb = app.container.knowledge.createKnowledgeBase("review-test-files-" + token)
             assertEquals(AndroidModelPackLoader.DEFAULT_SPACE_ID, app.container.knowledge.embeddingSpaceId(kb))
@@ -93,6 +104,7 @@ class KnowledgeStagingDeviceTest {
     @Test
     fun resumedZipUsesPrivateSnapshotWhenExternalArchiveChanges() = runBlocking {
         ActivityScenario.launch(MainActivity::class.java).use {
+            awaitHostReady()
             val token = UUID.randomUUID().toString().replace("-", "")
             val kb = app.container.knowledge.createKnowledgeBase("review-test-zip-resume-" + token)
             val archive = File.createTempFile("review-test-mutable-", ".zip", app.cacheDir)

@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,6 +31,9 @@ import runtime.mobileagent.bridge.BridgeResponseEnvelope
 import runtime.mobileagent.bridge.BridgeProtocol
 
 class DesktopBridgeTest {
+    @TempDir
+    lateinit var fixtures: Path
+
     @Test
     fun typedFileOperationsRoundTripThroughFixedAdbHelper() {
         val serial = "typed-device"
@@ -597,18 +601,23 @@ class DesktopBridgeTest {
         val releaseName = "release-daemon-stdin"
         val completionName = "resident-app-process-complete"
         val completionTempName = "resident-app-process-complete.tmp"
-        val tempDir = Files.createTempDirectory("resident-adb-shell-test")
+        val tempDir = Files.createTempDirectory(fixtures, "resident-adb-shell-test")
+        val launcherOutput = tempDir.resolve("launcher.log")
         val capture = tempDir.resolve(captureName)
         val stdinCapture = tempDir.resolve(stdinCaptureName)
         val release = tempDir.resolve(releaseName)
         val completion = tempDir.resolve(completionName)
-        val completionTemp = tempDir.resolve(completionTempName)
         val relativeTempPath = tempDir.fileName.toString().replace('\\', '/')
         val shellHarness = """
             pm() { printf '%s\n' 'package:/fake.apk'; }
             app_process() {
                 printf '%s\n' "${'$'}CLASSPATH" "${'$'}@" > "${'$'}MAR_CAPTURE"
-                while [ ! -e "${'$'}MAR_RELEASE" ]; do sleep 0.01; done
+                remaining=1000
+                while [ ! -e "${'$'}MAR_RELEASE" ]; do
+                    [ "${'$'}remaining" -gt 0 ] || return 1
+                    remaining=${'$'}((remaining - 1))
+                    sleep 0.01
+                done
                 cat > "${'$'}MAR_STDIN_CAPTURE"
                 printf complete > "${'$'}MAR_COMPLETION_TMP"
                 mv "${'$'}MAR_COMPLETION_TMP" "${'$'}MAR_COMPLETION"
@@ -619,6 +628,9 @@ class DesktopBridgeTest {
         try {
             val launchedProcess = ProcessBuilder(requireNotNull(shell), "-c", shellHarness)
                 .directory(requireNotNull(tempDir.parent).toFile())
+                // A background shell function can retain a copy of the launcher's output pipe.
+                // Reading that pipe to EOF before releasing the function would deadlock.
+                .redirectOutput(launcherOutput.toFile())
                 .redirectErrorStream(true)
                 .apply {
                     environment()["MAR_CAPTURE"] = "$relativeTempPath/$captureName"
@@ -632,7 +644,7 @@ class DesktopBridgeTest {
             launchedProcess.outputStream.use { it.write(frame) }
             val exited = launchedProcess.waitFor(5, TimeUnit.SECONDS)
             if (!exited) launchedProcess.destroyForcibly()
-            val shellOutput = launchedProcess.inputStream.readAllBytes().toString(Charsets.UTF_8)
+            val shellOutput = Files.readString(launcherOutput)
             assertTrue(exited, "POSIX shell did not exit: $shellOutput")
             assertEquals(0, launchedProcess.exitValue(), "POSIX shell rejected the assembled adb command: $shellOutput")
             val launchDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
@@ -656,12 +668,6 @@ class DesktopBridgeTest {
                 Thread.sleep(10)
             }
             shellProcess?.takeIf { it.isAlive }?.destroyForcibly()
-            Files.deleteIfExists(capture)
-            Files.deleteIfExists(stdinCapture)
-            Files.deleteIfExists(release)
-            Files.deleteIfExists(completion)
-            Files.deleteIfExists(completionTemp)
-            Files.deleteIfExists(tempDir)
         }
         assertEquals(
             listOf(
@@ -755,7 +761,7 @@ class DesktopBridgeTest {
     @Test
     fun dpapiRoundTripRunsOnlyOnWindows() {
         if (!Platform.isWindows()) return
-        val directory = Files.createTempDirectory("mar-bridge-trust")
+        val directory = Files.createTempDirectory(fixtures, "mar-bridge-trust")
         val identity = runtime.mobileagent.bridge.BridgeIdentity.forSerial("desktop", "app", "serial")
         val record = DesktopTrustRecord(
             identity,
@@ -1150,13 +1156,12 @@ class DesktopBridgeTest {
      * Windows-only [windowsDrivePathIsAbsoluteOnlyOnWindows] test.
      */
     private fun absoluteFixturePath(name: String): String {
-        val directory = Files.createTempDirectory("mar-bridge-cli")
-        directory.toFile().deleteOnExit()
+        val directory = Files.createTempDirectory(fixtures, "mar-bridge-cli")
         return directory.resolve(name).toAbsolutePath().toString()
     }
 
     private fun testConfiguration(serial: String, hostPort: Int): Pair<AdbConfiguration, AdbDoctorReport> {
-        val directory = Files.createTempDirectory("mar-bridge-adb")
+        val directory = Files.createTempDirectory(fixtures, "mar-bridge-adb")
         val executable = directory.resolve("adb.exe")
         Files.write(executable, byteArrayOf(0x41, 0x44, 0x42))
         val configuration = AdbConfiguration.create(executable, serial, 38_765, hostPort)
@@ -1176,8 +1181,7 @@ class DesktopBridgeTest {
 
     @Test
     fun adbExecutableIdentityIsStableAndNeverUsesTheDegradedTupleWhenARealOneExists() {
-        val directory = Files.createTempDirectory("mar-bridge-identity")
-        directory.toFile().deleteOnExit()
+        val directory = Files.createTempDirectory(fixtures, "mar-bridge-identity")
         val executable = directory.resolve("adb.exe")
         Files.write(executable, byteArrayOf(0x41, 0x44, 0x42))
 

@@ -29,12 +29,19 @@ import kotlinx.coroutines.runInterruptible
 import runtime.mobileagent.background.ImportWorkScheduler
 import runtime.mobileagent.ui.MainApp
 import runtime.mobileagent.ui.DatabaseRecoveryScreen
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import runtime.mobileagent.ui.HostInitializationScreen
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+
+// Startup publishes from a worker. A composition can supply an unconfined frame clock,
+// so make the UI collector's dispatcher explicit without blocking the initializer.
+@Composable
+internal fun <T> StateFlow<T>.collectStartupState() = collectAsState(context = Dispatchers.Main.immediate)
 
 class MainActivity : ComponentActivity() {
     private val localeConfiguration = ActivityLocaleConfiguration()
@@ -111,8 +118,8 @@ class MainActivity : ComponentActivity() {
         pendingUpdatePermission = savedInstanceState?.getBoolean("pending-update-permission") ?: false
         configureSystemBars()
         setContent {
-            val initialization by app.hostInitialization.collectAsState()
-            val startupFailure by app.hostStartupFailure.collectAsState()
+            val initialization by app.hostInitialization.collectStartupState()
+            val startupFailure by app.hostStartupFailure.collectStartupState()
             LaunchedEffect(initialization) {
                 if (initialization == HostInitialization.READY && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) hostForeground()
             }

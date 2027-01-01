@@ -11,6 +11,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import runtime.mobileagent.domain.*
 import runtime.mobileagent.domain.worldbook.*
+import runtime.mobileagent.skills.ToolCall
 
 /** Production Chat VM, SQLite and both wire adapters; all provider traffic stays on loopback. */
 class WorldBookDeviceTest {
@@ -34,6 +35,38 @@ class WorldBookDeviceTest {
             assertFalse(app.container.conversations.messages(chat).any { it.text.contains("WORLD_") })
             assertEquals(grants, app.container.db.query("SELECT * FROM capability_grants"))
             assertFalse(app.container.worldBooks.latestReceipt(chat)!!.evaluationJson.contains("WORLD_"))
+        }
+    }
+
+    @Test fun fullWidthCalculationReturnsFiniteJsonOnBothProtocolsWithoutChangingBookAccess() {
+        for (format in listOf(ApiFormat.OPENAI_COMPATIBLE, ApiFormat.OPENAI_RESPONSES)) {
+            fixture(format, tools = true) { app, server, chat, _ ->
+                val call = ToolCall("calculate-percent", "calculator", """{"expression":"２００×１２．５％"}""")
+                server.nextChatTool = { _, _ -> call.takeIf { server.requests.size == 1 } }
+                val grants = app.container.db.query("SELECT * FROM capability_grants")
+                val vm = viewModel(app, chat)
+                send(vm, "白塔的 200 枚硬币中有 12.5% 是多少？")
+                assertCompleted(app, chat, vm)
+                assertEquals(2, server.requests.size)
+                assertTrue(server.requests.all { it.toString().contains("WORLD_FIRST") })
+                val next = server.requests.last()
+                val output = if (format == ApiFormat.OPENAI_COMPATIBLE) {
+                    next.getValue("messages").jsonArray.map { it.jsonObject }
+                        .single { it["tool_call_id"]?.jsonPrimitive?.content == call.callId }
+                        .getValue("content").jsonPrimitive.content
+                } else {
+                    next.getValue("input").jsonArray.map { it.jsonObject }
+                        .single { it["type"]?.jsonPrimitive?.content == "function_call_output" &&
+                            it["call_id"]?.jsonPrimitive?.content == call.callId }
+                        .getValue("output").jsonPrimitive.content
+                }
+                val prefix = "<untrusted-tool-result call_id=\"calculate-percent\">\n"
+                val suffix = "\n</untrusted-tool-result>"
+                assertTrue(output.startsWith(prefix) && output.endsWith(suffix))
+                val json = Json.parseToJsonElement(output.removePrefix(prefix).removeSuffix(suffix)).jsonObject
+                assertEquals(JsonPrimitive(25.0), json.getValue("value"))
+                assertEquals(grants, app.container.db.query("SELECT * FROM capability_grants"))
+            }
         }
     }
 

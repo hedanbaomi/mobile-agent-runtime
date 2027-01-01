@@ -110,6 +110,7 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
     val state = runtime.mobileagent.feature.providers.ProvidersUiState(
         providers = providers.map { profile -> providerCardFrom(profile, models) }, selectedProviderId = selectedId,
         models = selectedModels.map(::providerModelFrom), draft = providerDraft,
+        modelIdsByProvider = remember(models) { models.groupBy({ it.providerId }, { it.modelId }) },
         // The ViewModel owns the typed operation state.  Do not infer a
         // terminal result from busy=false or parse a status string here.
         probe = if (probeModelId == null) runtime.mobileagent.feature.providers.ProbeUiState()

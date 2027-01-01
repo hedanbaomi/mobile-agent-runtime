@@ -1,0 +1,16 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_find_open">查找服务商</string>
+    <string name="provider_find_title">查找服务商</string>
+    <string name="provider_find_query">搜索</string>
+    <string name="provider_find_hint">名称、模型 ID、域名或接口格式</string>
+    <string name="provider_find_clear">清空</string>
+    <string name="provider_find_empty">没有找到匹配的服务商。可以换个名称、模型 ID 或域名试试。</string>
+    <string name="provider_find_current">当前服务商</string>
+    <string name="provider_find_number">#%1$d</string>
+    <string name="provider_model_total">%1$d %2$s</string>
+    <plurals name="provider_model_unit">
+        <item quantity="other">@string/ui_models_c9b1f445</item>
+    </plurals>
+</resources>

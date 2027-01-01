@@ -1040,8 +1040,10 @@ private fun AgentContextPolicyCard(
     modifier: Modifier = Modifier,
 ) {
     val draft = editor.contextPolicyDraft
-    val error = runCatching { draft.toCanonicalJson(editor.contextPolicyJson) }.exceptionOrNull()?.message
-    var advanced by remember { mutableStateOf(false) }
+    val invalid = remember(draft, editor.contextPolicyJson) { draft.invalidSetting(editor.contextPolicyJson) }
+    val hint = invalid?.let { stringResource(it.hint) }
+    fun errorFor(setting: ContextSetting): String? = hint.takeIf { setting == invalid }
+    var advanced by rememberSaveable(editor.id) { mutableStateOf(false) }
     fun update(updated: AgentContextPolicyDraftUi) {
         actions.onEditorChange(editor.copy(contextPolicyDraft = updated))
     }
@@ -1089,83 +1091,90 @@ private fun AgentContextPolicyCard(
                 Text(if (advanced) (if (zh) "收起高级设置" else "Hide advanced") else (if (zh) "高级设置" else "Advanced"))
             }
         }
+        if (hint != null && (!advanced || invalid == ContextSetting.STORED)) {
+            Text(hint, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
         if (advanced) {
+            // Even when automatic mode hides manual limits, a rejected number must remain editable.
+            var repairingManual by remember(editor.id, draft.modelAwareCompaction) { mutableStateOf(false) }
+            androidx.compose.runtime.LaunchedEffect(invalid, draft.modelAwareCompaction) {
+                if (invalid?.manualOnly == true) repairingManual = true
+            }
             Text(stringResource(R.string.ui_budgets_use_conservative_estimates_request_ca_e643af41),
                 style = MaterialTheme.typography.bodySmall)
-        ContextPolicyField(
-            label = if (zh) "输入预算（保守估算单位）" else "Input budget (conservative estimate)",
-            value = draft.maxInputTokens,
-            testTag = AgentTestTags.CONTEXT_POLICY_INPUT_BUDGET,
-            isError = error != null && draft.maxInputTokens.isNotBlank(),
-            placeholder = if (zh) "留空 = 模型可用窗口" else "Blank = model's available window",
-        ) { update(draft.copy(maxInputTokens = it)) }
-        if (!draft.modelAwareCompaction) {
-        ContextPolicyField(
-            label = if (zh) "最大历史消息数" else "Max history messages",
-            value = draft.maxHistoryMessages,
-            testTag = AgentTestTags.CONTEXT_POLICY_HISTORY_MESSAGES,
-            isError = error != null,
-        ) { update(draft.copy(maxHistoryMessages = it)) }
-        ContextPolicyField(
-            label = if (zh) "最大历史轮数" else "Max history turns",
-            value = draft.maxHistoryTurns,
-            testTag = AgentTestTags.CONTEXT_POLICY_HISTORY_TURNS,
-            isError = error != null,
-        ) { update(draft.copy(maxHistoryTurns = it)) }
-        ContextPolicyField(
-            label = if (zh) "每段模型轮上限" else "Max model rounds per segment",
-            value = draft.maxModelRoundsPerSegment,
-            testTag = AgentTestTags.CONTEXT_POLICY_ROUNDS,
-            isError = error != null,
-        ) { update(draft.copy(maxModelRoundsPerSegment = it)) }
-        }
-        ContextPolicyField(
-            label = if (zh) "每次运行模型请求上限（含摘要）" else "Max model requests per run (incl. summaries)",
-            value = draft.maxModelRequestsPerRun,
-            testTag = AgentTestTags.CONTEXT_POLICY_REQUESTS,
-            isError = error != null,
-        ) { update(draft.copy(maxModelRequestsPerRun = it)) }
-        ContextPolicyField(
-            label = if (zh) "每次运行工具调用上限" else "Max tool calls per run",
-            value = draft.maxToolCalls, testTag = "agents.editor.context_policy.tool_calls", isError = error != null,
-        ) { update(draft.copy(maxToolCalls = it)) }
-        ContextPolicyField(
-            label = if (zh) "运行准入时限（秒，已开始的操作继续接收）" else "Admission deadline (seconds; started work finishes)",
-            value = draft.maxRuntimeSeconds, testTag = "agents.editor.context_policy.runtime_seconds", isError = error != null,
-        ) { update(draft.copy(maxRuntimeSeconds = it)) }
-        ContextPolicyField(
-            label = if (zh) "Python 模型调用费用上限（每次运行，token）" else "Python model.invoke fee ceiling (per run, tokens)",
-            value = draft.pythonModelRunTokens,
-            testTag = AgentTestTags.CONTEXT_POLICY_MODEL_TOKENS,
-            isError = error != null && draft.pythonModelRunTokens.isNotBlank(),
-            placeholder = if (zh) "留空 = 不允许 Python 技能调用模型" else "Blank = Python skills may not call models",
-        ) { update(draft.copy(pythonModelRunTokens = it)) }
+            ContextPolicyField(
+                label = if (zh) "输入预算（保守估算单位）" else "Input budget (conservative estimate)",
+                value = draft.maxInputTokens,
+                testTag = AgentTestTags.CONTEXT_POLICY_INPUT_BUDGET,
+                error = errorFor(ContextSetting.INPUT),
+                placeholder = if (zh) "留空 = 模型可用窗口" else "Blank = model's available window",
+            ) { update(draft.copy(maxInputTokens = it)) }
+            if (!draft.modelAwareCompaction || repairingManual) {
+                ContextPolicyField(
+                    label = if (zh) "最大历史消息数" else "Max history messages",
+                    value = draft.maxHistoryMessages,
+                    testTag = AgentTestTags.CONTEXT_POLICY_HISTORY_MESSAGES,
+                    error = errorFor(ContextSetting.MESSAGES),
+                ) { update(draft.copy(maxHistoryMessages = it)) }
+                ContextPolicyField(
+                    label = if (zh) "最大历史轮数" else "Max history turns",
+                    value = draft.maxHistoryTurns,
+                    testTag = AgentTestTags.CONTEXT_POLICY_HISTORY_TURNS,
+                    error = errorFor(ContextSetting.TURNS),
+                ) { update(draft.copy(maxHistoryTurns = it)) }
+                ContextPolicyField(
+                    label = if (zh) "每段模型轮上限" else "Max model rounds per segment",
+                    value = draft.maxModelRoundsPerSegment,
+                    testTag = AgentTestTags.CONTEXT_POLICY_ROUNDS,
+                    error = errorFor(ContextSetting.ROUNDS),
+                ) { update(draft.copy(maxModelRoundsPerSegment = it)) }
+            }
+            ContextPolicyField(
+                label = if (zh) "每次运行模型请求上限（含摘要）" else "Max model requests per run (incl. summaries)",
+                value = draft.maxModelRequestsPerRun,
+                testTag = AgentTestTags.CONTEXT_POLICY_REQUESTS,
+                error = errorFor(ContextSetting.REQUESTS),
+            ) { update(draft.copy(maxModelRequestsPerRun = it)) }
+            ContextPolicyField(
+                label = if (zh) "每次运行工具调用上限" else "Max tool calls per run",
+                value = draft.maxToolCalls, testTag = "agents.editor.context_policy.tool_calls", error = errorFor(ContextSetting.TOOLS),
+            ) { update(draft.copy(maxToolCalls = it)) }
+            ContextPolicyField(
+                label = if (zh) "运行准入时限（秒，已开始的操作继续接收）" else "Admission deadline (seconds; started work finishes)",
+                value = draft.maxRuntimeSeconds, testTag = "agents.editor.context_policy.runtime_seconds", error = errorFor(ContextSetting.TIME),
+            ) { update(draft.copy(maxRuntimeSeconds = it)) }
+            ContextPolicyField(
+                label = if (zh) "Python 模型调用费用上限（每次运行，token）" else "Python model.invoke fee ceiling (per run, tokens)",
+                value = draft.pythonModelRunTokens,
+                testTag = AgentTestTags.CONTEXT_POLICY_MODEL_TOKENS,
+                error = errorFor(ContextSetting.PYTHON),
+                placeholder = if (zh) "留空 = 不允许 Python 技能调用模型" else "Blank = Python skills may not call models",
+            ) { update(draft.copy(pythonModelRunTokens = it)) }
             ContextPolicyField(
                 label = if (zh) "保留最近轮数" else "Keep recent turns",
                 value = draft.keepRecentTurns,
                 testTag = AgentTestTags.CONTEXT_POLICY_KEEP_RECENT,
-                isError = error != null,
+                error = errorFor(ContextSetting.KEEP),
             ) { update(draft.copy(keepRecentTurns = it)) }
             ContextPolicyField(
                 label = if (zh) "软阈值百分比" else "Soft limit percent",
                 value = draft.softLimitPercent,
                 testTag = AgentTestTags.CONTEXT_POLICY_SOFT_LIMIT,
-                isError = error != null,
+                error = errorFor(ContextSetting.SOFT),
             ) { update(draft.copy(softLimitPercent = it)) }
             ContextPolicyField(
                 label = if (zh) "目标压缩百分比" else "Target percent",
                 value = draft.targetPercent,
                 testTag = AgentTestTags.CONTEXT_POLICY_TARGET,
-                isError = error != null,
+                error = errorFor(ContextSetting.TARGET),
             ) { update(draft.copy(targetPercent = it)) }
             ContextPolicyField(
                 label = if (zh) "每次运行压缩次数上限" else "Max compactions per run",
                 value = draft.maxCompactionsPerRun,
                 testTag = AgentTestTags.CONTEXT_POLICY_MAX_COMPACTIONS,
-                isError = error != null,
+                error = errorFor(ContextSetting.COMPACTIONS),
             ) { update(draft.copy(maxCompactionsPerRun = it)) }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -1174,7 +1183,7 @@ private fun ContextPolicyField(
     label: String,
     value: String,
     testTag: String,
-    isError: Boolean,
+    error: String?,
     placeholder: String? = null,
     onValueChange: (String) -> Unit,
 ) {
@@ -1184,7 +1193,8 @@ private fun ContextPolicyField(
         label = { Text(label) },
         placeholder = { placeholder?.let { Text(it) } },
         singleLine = true,
-        isError = isError,
+        isError = error != null,
+        supportingText = error?.let { message -> { Text(message) } },
         modifier = Modifier.fillMaxWidth().testTag(testTag),
     )
 }

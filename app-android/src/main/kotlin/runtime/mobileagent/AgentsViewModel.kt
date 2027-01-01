@@ -34,7 +34,7 @@ import runtime.mobileagent.domain.Workspace
 import runtime.mobileagent.domain.isRerankEndpoint
 import runtime.mobileagent.domain.plan
 import runtime.mobileagent.feature.agents.*
-import runtime.mobileagent.provider.SecretRedactor
+import runtime.mobileagent.integration.WorkspaceAccessErrorCode
 import runtime.mobileagent.skills.PermissionGrant
 
 /**
@@ -171,33 +171,31 @@ private data class GrantUiData(
  * cannot be manufactured here: doing so would either fail canonical validation later or, in a
  * permissive adapter, create a grant which can never match a real runtime identity.
  */
-internal const val AGENT_EDITOR_LIFETIME_CONTEXT_ERROR =
-    "TASK/SESSION 授权只能由具有真实任务或会话上下文的运行时流程创建；当前 Agent 编辑页没有该上下文，未保存任何授权。"
-
 private fun isAgentEditorLifetimeAllowed(lifetime: GrantLifetime): Boolean =
     lifetime == GrantLifetime.ONCE || lifetime == GrantLifetime.PERSISTENT
 
 /** Validate the complete draft before the profile or any grant mutation is attempted. */
 internal fun validateAgentGrantDraftForContext(editor: AgentEditorUi, grantPort: AgentGrantPort? = null) {
     val draft = editor.grantDraft ?: return
-    require(isAgentEditorLifetimeAllowed(draft.lifetime)) { AGENT_EDITOR_LIFETIME_CONTEXT_ERROR }
+    requireAgentInput(isAgentEditorLifetimeAllowed(draft.lifetime), AgentEditorIssue.GRANT_CONTEXT)
     val workspace = draft.workspaceId?.let { workspaceId ->
         editor.workspaces.firstOrNull { it.id == workspaceId && it.enabled }
-            ?: error("请选择可用工作区。")
+            ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_REQUIRED)
     }
     RootAgentGrantGuards.requireOrdinaryWorkspace(grantPort, workspace?.id)
     val skill = draft.skillInstallId?.let { installId ->
         editor.trustedSkills.firstOrNull { it.installId == installId && it.enabled && it.trusted }
-            ?: error("Skill 安装或包授权未验证，不能创建绑定。")
+            ?: throw AgentStateFailure(AgentEditorIssue.SKILL_UNAVAILABLE)
     }
     val pathScope = draft.pathScope?.trim()?.ifBlank { null }
-    require(pathScope == null || workspace != null) { "填写相对范围前请选择工作区。" }
-    require(draft.capability != CapabilityId(CapabilityId.SHELL_EXECUTE) || (workspace == null && pathScope == null)) {
-        "shell.execute 授权不接受工作区或文件范围。"
-    }
+    requireAgentInput(pathScope == null || workspace != null, AgentEditorIssue.WORKSPACE_PATH)
+    requireAgentInput(
+        draft.capability != CapabilityId(CapabilityId.SHELL_EXECUTE) || (workspace == null && pathScope == null),
+        AgentEditorIssue.SHELL_SCOPE,
+    )
     // Keep the lookup in this validation path so stale Skill/workspace inventory is rejected
     // before AgentProfile persistence; the canonical constructor performs final validation.
-    if (skill != null) require(skill.packageHash.isNotBlank()) { "Skill 包身份缺失。" }
+    if (skill != null) requireAgentInput(skill.packageHash.isNotBlank(), AgentEditorIssue.SKILL_UNAVAILABLE)
 }
 
 /**
@@ -212,17 +210,17 @@ internal fun saveAgentGrantDraft(
     grantPort: AgentGrantPort,
     createdAt: String = Utc.nowIso(),
 ): CapabilityGrant {
-    require(grantPort.available) { grantPort.unavailableMessage }
+    requireAgentInput(grantPort.available, AgentEditorIssue.GRANT_STORAGE)
     validateAgentGrantDraftForContext(editor, grantPort)
-    val draft = editor.grantDraft ?: error("没有待保存的能力授权。")
+    val draft = editor.grantDraft ?: throw AgentStateFailure(AgentEditorIssue.GRANT_MISSING)
     val workspace = draft.workspaceId?.let { workspaceId ->
         editor.workspaces.firstOrNull { it.id == workspaceId && it.enabled }
-            ?: error("请选择可用工作区。")
+            ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_REQUIRED)
     }
     RootAgentGrantGuards.requireOrdinaryWorkspace(grantPort, workspace?.id)
     val skill = draft.skillInstallId?.let { installId ->
         editor.trustedSkills.firstOrNull { it.installId == installId && it.enabled && it.trusted }
-            ?: error("Skill 安装或包授权未验证，不能创建绑定。")
+            ?: throw AgentStateFailure(AgentEditorIssue.SKILL_UNAVAILABLE)
     }
     val pathScope = draft.pathScope?.trim()?.ifBlank { null }
 
@@ -243,17 +241,19 @@ internal fun saveAgentGrantDraft(
         taskId = null,
         sessionId = null,
     )
-    require(isAgentEditorLifetimeAllowed(grant.lifetime) && grant.taskId == null && grant.sessionId == null) {
-        AGENT_EDITOR_LIFETIME_CONTEXT_ERROR
-    }
+    requireAgentInput(
+        isAgentEditorLifetimeAllowed(grant.lifetime) && grant.taskId == null && grant.sessionId == null,
+        AgentEditorIssue.GRANT_CONTEXT,
+    )
     val persisted = grantPort.saveGrant(grant)
-    require(
+    requireAgentInput(
         persisted.agentId == agentId &&
             persisted.capability == draft.capability &&
             persisted.lifetime == grant.lifetime &&
             persisted.taskId == null &&
             persisted.sessionId == null,
-    ) { "Capability grant save returned an unexpected binding" }
+        AgentEditorIssue.GRANT_MISMATCH,
+    )
     return persisted
 }
 
@@ -269,26 +269,23 @@ internal fun reauthorizeStaleAgentGrant(
     grantPort: AgentGrantPort,
     createdAt: String = Utc.nowIso(),
 ): CapabilityGrant {
-    require(grantPort.available) { grantPort.unavailableMessage }
+    requireAgentInput(grantPort.available, AgentEditorIssue.GRANT_STORAGE)
     val old = pending.grant
-    require(pending.policyStale && pending.enabled && pending.skillTrusted) {
-        "Policy-stale grant requires an explicit trusted re-authorization"
-    }
-    require(old.agentId == agentId && !old.revoked && !old.consumed) {
-        "Revoked, consumed, or foreign grants cannot be re-authorized"
-    }
+    requireAgentInput(pending.policyStale && pending.enabled && pending.skillTrusted, AgentEditorIssue.GRANT_CHANGED)
+    requireAgentInput(old.agentId == agentId && !old.revoked && !old.consumed, AgentEditorIssue.GRANT_CHANGED)
     RootAgentGrantGuards.requireOrdinaryWorkspace(grantPort, old.workspaceId)
     val now = java.time.Instant.now()
     val unexpired = old.expiresAt?.let { expiry ->
         runCatching { java.time.Instant.parse(expiry).isAfter(now) }.getOrDefault(false)
     } ?: true
-    require(!pending.expired && unexpired) { "Expired grants cannot be re-authorized" }
+    requireAgentInput(!pending.expired && unexpired, AgentEditorIssue.GRANT_EXPIRED)
 
     val policyVersion = grantPort.currentPolicyVersion()
-    require(old.policyVersion != policyVersion) { "Grant is no longer stale under the current policy" }
-    require(grantPort.listGrants(agentId, includeRevoked = true).firstOrNull { it.grantId == old.grantId } == old) {
-        "Capability grant changed before re-authorization"
-    }
+    requireAgentInput(old.policyVersion != policyVersion, AgentEditorIssue.GRANT_CHANGED)
+    requireAgentInput(
+        grantPort.listGrants(agentId, includeRevoked = true).firstOrNull { it.grantId == old.grantId } == old,
+        AgentEditorIssue.GRANT_CHANGED,
+    )
     old.skillInstallId?.let { installId ->
         val installed = grantPort.listInstalledSkills().firstOrNull {
             it.installId == installId && it.enabled && it.packageHash == old.packageHash
@@ -296,7 +293,7 @@ internal fun reauthorizeStaleAgentGrant(
         val permission = grantPort.listSkillGrants(installId).firstOrNull {
             !it.revoked && it.packageHash == old.packageHash
         }
-        require(installed != null && permission != null) { "Skill trust changed before re-authorization" }
+        requireAgentInput(installed != null && permission != null, AgentEditorIssue.SKILL_CHANGED)
     }
 
     val renewed = old.copy(
@@ -306,11 +303,12 @@ internal fun reauthorizeStaleAgentGrant(
         revision = 1L,
     )
     val saved = grantPort.saveGrant(renewed)
-    require(saved == renewed) { "Re-authorized grant save returned an unexpected binding" }
+    requireAgentInput(saved == renewed, AgentEditorIssue.GRANT_MISMATCH)
     val revoked = grantPort.revokeGrant(old.grantId, old.revision)
-    require(revoked.grantId == old.grantId && revoked.revoked && revoked.revision > old.revision) {
-        "Stale capability grant revoke did not persist"
-    }
+    requireAgentInput(
+        revoked.grantId == old.grantId && revoked.revoked && revoked.revision > old.revision,
+        AgentEditorIssue.GRANT_REVOKE,
+    )
     return saved
 }
 
@@ -332,14 +330,14 @@ internal fun saveAgentWorkspaceGrantPreset(
     grantPort: AgentGrantPort,
     createdAt: String = Utc.nowIso(),
 ): List<CapabilityGrant> {
-    require(grantPort.available) { grantPort.unavailableMessage }
+    requireAgentInput(grantPort.available, AgentEditorIssue.GRANT_STORAGE)
     val preset = editor.workspaceGrantPreset ?: return emptyList()
     val workspace = editor.workspaces.firstOrNull { it.id == preset.workspaceId && it.enabled }
-        ?: error("请选择可用工作区。")
+        ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_REQUIRED)
     RootAgentGrantGuards.requireOrdinaryWorkspace(grantPort, workspace.id)
-    require(workspace.readable) { "该工作区没有读取权限。" }
+    requireAgentInput(workspace.readable, AgentEditorIssue.WORKSPACE_READ)
     if (preset.access == AgentWorkspaceAccessPreset.READ_WRITE) {
-        require(workspace.writable) { "该工作区仅有读取权限，不能授予读写工具。" }
+        requireAgentInput(workspace.writable, AgentEditorIssue.WORKSPACE_READ_ONLY)
     }
     val capabilities = when (preset.access) {
         AgentWorkspaceAccessPreset.READ_ONLY -> READ_ONLY_WORKSPACE_CAPABILITIES
@@ -350,17 +348,18 @@ internal fun saveAgentWorkspaceGrantPreset(
     if (preset.access == AgentWorkspaceAccessPreset.READ_ONLY) {
         bundle.rows.filter { !it.revoked && it.capability !in READ_ONLY_WORKSPACE_CAPABILITIES }.forEach { grant ->
             val revoked = grantPort.revokeGrant(grant.grantId, grant.revision)
-            require(revoked.revoked) { "Workspace read-only preset revoke did not persist" }
+            requireAgentInput(revoked.revoked, AgentEditorIssue.GRANT_REVOKE)
         }
     }
     val now = java.time.Instant.now()
     val existing = bundle.activeAt(policyVersion, now).map { it.capability }.toSet()
     return (capabilities - existing).map { capability ->
         grantPort.saveGrant(bundle.newGrant(capability, policyVersion, createdAt)).also { saved ->
-            require(
+            requireAgentInput(
                 bundle.matchesScope(saved) && saved.capability == capability &&
                     saved.policyVersion == policyVersion && saved.isActiveFor(now),
-            ) { "Workspace preset grant save returned an unexpected binding" }
+                AgentEditorIssue.GRANT_MISMATCH,
+            )
         }
     }
 }
@@ -369,8 +368,8 @@ internal fun saveAgentWorkspaceGrantPreset(
 internal fun validateAgentWorkspaceDefaultDraft(editor: AgentEditorUi) {
     val workspaceId = editor.defaultWorkspaceId ?: return
     val workspace = editor.workspaces.firstOrNull { it.id == workspaceId && it.enabled }
-        ?: error("请选择可用的默认工作区。")
-    require(workspace.readable) { "默认工作区必须具备读取权限。" }
+        ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_DEFAULT)
+    requireAgentInput(workspace.readable, AgentEditorIssue.WORKSPACE_DEFAULT)
 }
 
 class AgentsViewModel internal constructor(
@@ -571,15 +570,16 @@ class AgentsViewModel internal constructor(
         if (saving.value || expectedEditorSessionToken != editorSessionToken || state.value.editor?.id != null || !state.value.editorOpen) return false
         return try {
             val snapshot = authorityPort.snapshot()
-            require(snapshot.selectedAuthority != runtime.mobileagent.domain.Authority.NONE &&
-                snapshot.dangerousModeBuildAllowed && snapshot.dangerousMode != runtime.mobileagent.domain.DangerousMode.DISABLED) {
-                "请先连接 ADB 级通道并开启危险模式。"
-            }
+            requireAgentInput(
+                snapshot.selectedAuthority != runtime.mobileagent.domain.Authority.NONE &&
+                    snapshot.dangerousModeBuildAllowed && snapshot.dangerousMode != runtime.mobileagent.domain.DangerousMode.DISABLED,
+                AgentEditorIssue.DEVICE_REQUIREMENTS,
+            )
             pendingFullDeviceDraft = FullDeviceDraft(snapshot.selectedAuthority, grantPort.currentPolicyVersion(), snapshot.revision)
             state.value = state.value.copy(editorDirty = true, error = null)
             true
         } catch (failure: Exception) {
-            state.value = state.value.copy(error = SecretRedactor.redact(failure.message ?: "确认完整设备文件失败。"))
+            state.value = state.value.copy(error = failure.agentIssue(AgentEditorIssue.DEVICE_RESULT))
             false
         }
     }
@@ -680,7 +680,7 @@ class AgentsViewModel internal constructor(
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (failure: Exception) {
-            state.value = state.value.copy(error = SecretRedactor.redact(failure.message ?: "保存 Agent 失败。"))
+            state.value = state.value.copy(error = failure.agentIssue(AgentEditorIssue.SAVE))
             false
         } finally {
             saving.value = false
@@ -689,25 +689,27 @@ class AgentsViewModel internal constructor(
 
     private suspend fun persistEditor(editor: AgentEditorUi): SaveResult {
         return run {
-            require(editor.name.isNotBlank()) { "请填写 Agent 名称。" }
-            val model = editor.chatModelId ?: error("请选择 Chat 模型。")
-            require(editor.retrievalMode in setOf("explicit", "automatic")) { "检索模式必须是 explicit 或 automatic。" }
+            requireAgentInput(editor.name.isNotBlank(), AgentEditorIssue.NAME)
+            val model = editor.chatModelId ?: throw AgentStateFailure(AgentEditorIssue.MODEL)
+            requireAgentInput(editor.retrievalMode in setOf("explicit", "automatic"), AgentEditorIssue.RETRIEVAL)
             val retainedSkillIds = editor.id?.let { app.container.agents.get(it)?.skillIds }.orEmpty()
             val retainedPausedSkillIds = editor.trustedSkills.filter {
                 !it.enabled && it.installId in retainedSkillIds
             }.map { it.installId }.toSet()
-            require(editor.resourceBindings.none {
-                it.type == "skill" && it.enabled && !it.available && it.id !in retainedPausedSkillIds
-            }) {
-                "技能安装或授权信息不可用；新关联的技能必须先在技能页启用。"
-            }
+            requireAgentInput(
+                editor.resourceBindings.none {
+                    it.type == "skill" && it.enabled && !it.available && it.id !in retainedPausedSkillIds
+                },
+                AgentEditorIssue.SKILL_UNAVAILABLE,
+            )
             val defaultChanged = editor.defaultWorkspaceId != editorBaseline?.defaultWorkspaceId
             val draftOwnsDefault = pendingWorkspaceDraft?.let { draft ->
                 draft.setAsAgentDefault && draft.workspaceId == editor.defaultWorkspaceId
             } == true
-            require(!defaultChanged || threadWorkspacePort?.available == true) {
-                threadWorkspacePort?.unavailableMessage ?: "线程工作区绑定存储未就绪。"
-            }
+            requireAgentInput(
+                !defaultChanged || threadWorkspacePort?.available == true,
+                AgentEditorIssue.WORKSPACE_STORAGE,
+            )
             if (defaultChanged && editor.defaultWorkspaceId != null && !draftOwnsDefault) {
                 validateAgentWorkspaceDefaultDraft(editor)
             }
@@ -717,24 +719,30 @@ class AgentsViewModel internal constructor(
                     (!it.enabled && !it.grant.revoked && !it.expired && !it.policyStale) ||
                         (it.enabled && it.policyStale)
                 }
-            require(!grantChanges || grantPort.available) {
-                grantPort.unavailableMessage
-            }
+            requireAgentInput(!grantChanges || grantPort.available, AgentEditorIssue.GRANT_STORAGE)
             if (editor.grantDraft != null) validateAgentGrantDraftForContext(editor, grantPort)
             RootAgentGrantGuards.preflightEditorGrantMutations(editor, grantPort)
             editor.workspaceGrantPreset?.let { preset ->
                 val workspace = editor.workspaces.firstOrNull { it.id == preset.workspaceId && it.enabled }
-                    ?: error("请选择可用工作区。")
-                require(workspace.readable) { "该工作区没有读取权限。" }
+                    ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_REQUIRED)
+                requireAgentInput(workspace.readable, AgentEditorIssue.WORKSPACE_READ)
                 if (preset.access == AgentWorkspaceAccessPreset.READ_WRITE) {
-                    require(workspace.writable) { "该工作区仅有读取权限，不能授予读写工具。" }
+                    requireAgentInput(workspace.writable, AgentEditorIssue.WORKSPACE_READ_ONLY)
                 }
             }
             // Validate and merge the context draft before any persistence mutates the profile;
             // unknown keys previously stored in contextPolicyJson are preserved.
-            val contextPolicyJson = editor.contextPolicyDraft.toCanonicalJson(editor.contextPolicyJson)
+            val contextPolicyJson = try {
+                editor.contextPolicyDraft.toCanonicalJson(editor.contextPolicyJson)
+            } catch (_: IllegalArgumentException) {
+                throw AgentInputFailure(AgentEditorIssue.CONTEXT)
+            }
             validatePendingFullDeviceFiles()
-            val parameters = JsonObject(editor.parameters.filterValues { it.isNotBlank() }.mapValues { Json.parseToJsonElement(it.value) })
+            val parameters = try {
+                JsonObject(editor.parameters.filterValues { it.isNotBlank() }.mapValues { Json.parseToJsonElement(it.value) })
+            } catch (_: IllegalArgumentException) {
+                throw AgentInputFailure(AgentEditorIssue.PARAMETERS)
+            }
             val profile = AgentProfile(
                 id = previous?.id ?: EntityId.random().value, name = editor.name.trim(),
                 promptRevisionId = previous?.promptRevisionId ?: EntityId.random().value,
@@ -801,11 +809,11 @@ class AgentsViewModel internal constructor(
 
     /** Compatibility entry point for explicit host/test callers. UI uses the async entry point. */
     fun createConversation(): String? = try {
-        val id = persistConversation(state.value.selectedAgentId ?: error("请先选择已保存的 Agent。"))
+        val id = persistConversation(state.value.selectedAgentId ?: throw AgentStateFailure(AgentEditorIssue.SELECT))
         reload()
         id
     } catch (error: Exception) {
-        state.value = state.value.copy(error = SecretRedactor.redact(error.message ?: "创建会话失败。"))
+        state.value = state.value.copy(error = error.agentIssue(AgentEditorIssue.CONVERSATION))
         null
     }
 
@@ -824,7 +832,7 @@ class AgentsViewModel internal constructor(
                 onCreated(id)
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                state.value = state.value.copy(error = SecretRedactor.redact(failure.message ?: "创建会话失败。"))
+                state.value = state.value.copy(error = failure.agentIssue(AgentEditorIssue.CONVERSATION))
             } finally { saving.value = false }
         }
     }
@@ -838,7 +846,7 @@ class AgentsViewModel internal constructor(
             .filter { !it.grant.revoked && !it.expired && !it.policyStale && !it.enabled }
             .forEach { pending ->
                 val revoked = grantPort.revokeGrant(pending.grant.grantId, pending.grant.revision)
-                require(revoked.revoked) { "Capability grant revoke did not persist" }
+                requireAgentInput(revoked.revoked, AgentEditorIssue.GRANT_REVOKE)
             }
 
         editor.grants
@@ -858,30 +866,31 @@ class AgentsViewModel internal constructor(
      */
     private suspend fun commitPendingWorkspaceDraft(agentId: String) {
         val draft = pendingWorkspaceDraft ?: return
-        val sink = canonicalWorkspaceSink ?: error("工作区写入通道未就绪。")
+        val sink = canonicalWorkspaceSink ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_STORAGE)
         // The draft commit is part of the Agent save and must complete before
         // save() reports success, so an abandoned editor never leaves a
         // half-configured Agent. This suspend path runs on the save IO dispatcher.
         val result = sink.commitDraft(draft, agentId)
         if (result is runtime.mobileagent.integration.WorkspaceAccessResult.Failure) {
-            error("保存工作区授权失败：${result.code.name}")
+            throw AgentStateFailure(result.code.workspaceIssue())
         }
     }
 
     private fun validatePendingFullDeviceFiles() {
         val draft = pendingFullDeviceDraft ?: return
         val snapshot = authorityPort.snapshot()
-        require(snapshot.selectedAuthority == draft.authority && snapshot.revision == draft.consentRevision &&
-            snapshot.dangerousModeBuildAllowed && snapshot.dangerousMode != runtime.mobileagent.domain.DangerousMode.DISABLED &&
-            grantPort.currentPolicyVersion() == draft.policyVersion) {
-            "设备访问策略已变化，请重新确认完整设备文件后再保存。"
-        }
+        requireAgentInput(
+            snapshot.selectedAuthority == draft.authority && snapshot.revision == draft.consentRevision &&
+                snapshot.dangerousModeBuildAllowed && snapshot.dangerousMode != runtime.mobileagent.domain.DangerousMode.DISABLED &&
+                grantPort.currentPolicyVersion() == draft.policyVersion,
+            AgentEditorIssue.DEVICE_CHANGED,
+        )
     }
 
     private suspend fun commitPendingFullDeviceFiles(agentId: String) {
         val draft = pendingFullDeviceDraft ?: return
         validatePendingFullDeviceFiles()
-        val sink = canonicalWorkspaceSink ?: error("工作区写入通道未就绪。")
+        val sink = canonicalWorkspaceSink ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_STORAGE)
         val target = runtime.mobileagent.domain.WorkspaceTarget(agentId = agentId)
         val result = sink.openFullDeviceFiles(
                 authority = draft.authority,
@@ -891,8 +900,14 @@ class AgentsViewModel internal constructor(
                 ),
                 plan = runtime.mobileagent.domain.WorkspaceIntent.ADD_TO_LIBRARY.plan(target), target = target,
             )
-        require(result is runtime.mobileagent.integration.WorkspaceAccessResult.Success) {
-            "开启完整设备文件失败：${(result as? runtime.mobileagent.integration.WorkspaceAccessResult.Failure)?.code?.name ?: "CONFLICT"}；请重新确认或取消开启后重试。"
+        if (result !is runtime.mobileagent.integration.WorkspaceAccessResult.Success) {
+            val code = (result as? runtime.mobileagent.integration.WorkspaceAccessResult.Failure)?.code
+            throw AgentInputFailure(when (code) {
+                WorkspaceAccessErrorCode.AUTHORITY_NOT_SELECTED,
+                WorkspaceAccessErrorCode.AUTHORITY_UNAVAILABLE -> AgentEditorIssue.DEVICE_CHANNEL
+                WorkspaceAccessErrorCode.UNKNOWN_OUTCOME -> AgentEditorIssue.UNKNOWN
+                else -> AgentEditorIssue.DEVICE_RESULT
+            })
         }
     }
 
@@ -912,16 +927,16 @@ class AgentsViewModel internal constructor(
     }
 
     private suspend fun persistWorkspaceDefault(editor: AgentEditorUi, agentId: String) {
-        val port = threadWorkspacePort ?: error("线程工作区绑定存储未就绪。")
-        require(port.available) { port.unavailableMessage }
+        val port = threadWorkspacePort ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_STORAGE)
+        requireAgentInput(port.available, AgentEditorIssue.WORKSPACE_STORAGE)
         val current = port.agentWorkspaceDefault(agentId)
         val currentRevision = current?.revision ?: 0L
         val expectedRevision = editorBaseline?.defaultWorkspaceRevision ?: 0L
-        require(currentRevision == expectedRevision) { "默认工作区已被其他操作修改，请重新打开 Agent 后再保存。" }
+        requireAgentInput(currentRevision == expectedRevision, AgentEditorIssue.WORKSPACE_CHANGED)
         if (current?.workspaceId == editor.defaultWorkspaceId) return
         val selectedWorkspaceId = editor.defaultWorkspaceId
         if (selectedWorkspaceId != null) {
-            val sink = canonicalWorkspaceSink ?: error("工作区写入通道未就绪。")
+            val sink = canonicalWorkspaceSink ?: throw AgentStateFailure(AgentEditorIssue.WORKSPACE_STORAGE)
             val target = runtime.mobileagent.domain.WorkspaceTarget(agentId = agentId)
             val result = sink.useRecent(
                     workspaceId = selectedWorkspaceId,
@@ -929,11 +944,12 @@ class AgentsViewModel internal constructor(
                     target = target,
                 )
             if (result is runtime.mobileagent.integration.WorkspaceAccessResult.Failure) {
-                error("保存工作区授权失败：${result.code.name}")
+                throw AgentStateFailure(result.code.workspaceIssue())
             }
-            require(result is runtime.mobileagent.integration.WorkspaceAccessResult.Success) {
-                "默认工作区保存未完成。"
-            }
+            requireAgentInput(
+                result is runtime.mobileagent.integration.WorkspaceAccessResult.Success,
+                AgentEditorIssue.WORKSPACE_RESULT,
+            )
             return
         }
         val candidate = if (current == null) {
@@ -951,11 +967,12 @@ class AgentsViewModel internal constructor(
             )
         }
         val persisted = port.saveAgentWorkspaceDefault(candidate)
-        require(
+        requireAgentInput(
             persisted.agentId == agentId &&
                 persisted.workspaceId == candidate.workspaceId &&
                 persisted.revision == candidate.revision,
-        ) { "默认工作区保存返回了不一致的绑定。" }
+            AgentEditorIssue.WORKSPACE_RESULT,
+        )
     }
 
     private fun editorFrom(id: String?): AgentEditorUi =
@@ -1008,7 +1025,7 @@ class AgentsViewModel internal constructor(
     private fun loadGrantData(agentId: String?): GrantUiData {
         grantPortError = null
         if (!grantPort.available) {
-            grantPortError = grantPort.unavailableMessage
+            grantPortError = AgentEditorIssue.GRANT_STORAGE.code
             return GrantUiData()
         }
         return try {
@@ -1077,7 +1094,7 @@ class AgentsViewModel internal constructor(
             }.orEmpty()
             GrantUiData(workspaces, grants, trustedSkills, snapshotBindings, workspaceDefault)
         } catch (error: Exception) {
-            grantPortError = SecretRedactor.redact(error.message ?: "读取 Agent 授权失败。")
+            grantPortError = error.agentIssue(AgentEditorIssue.GRANT_READ)
             GrantUiData()
         }
     }

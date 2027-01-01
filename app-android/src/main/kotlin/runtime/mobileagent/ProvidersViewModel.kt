@@ -185,8 +185,8 @@ class ProvidersViewModel @JvmOverloads constructor(
                 viewModelScope.launch {
                     val value = refreshContextWindow(provider, model)
                     if (value != null && savedGeneration == probeGeneration) {
-                        runCatching { reload() }
-                        status.value = "已保存。上下文窗口：$value tokens（服务商目录）。"
+                        status.value = runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app)
+                            .resources.getQuantityString(R.plurals.provider_check_saved_context, value, value)
                     }
                 }
             }
@@ -209,8 +209,13 @@ class ProvidersViewModel @JvmOverloads constructor(
         removeConfirmed(ProviderRemoval.Service(provider))
     }
 
+    private fun selection(modelId: String): ProviderCheckSelection {
+        val model = models.singleOrNull { it.id == modelId }
+        return ProviderCheckSelection(providers.singleOrNull { it.id == model?.providerId }, model)
+    }
+
     /** Requires a separate UI confirmation because even a minimal chat may be billed. */
-    fun testConnection(modelId: String, approved: Boolean) {
+    fun testConnection(modelId: String, approved: Boolean, confirmed: ProviderCheckSelection = selection(modelId)) {
         if (!approved) return
         status.value = ""
         probeJob?.cancel()
@@ -218,9 +223,10 @@ class ProvidersViewModel @JvmOverloads constructor(
         val generation = ++probeGeneration
         busy.value = false
         val model = app.container.profiles.getModel(modelId)
-        val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
+        val provider = confirmed.currentProvider(app.container.profiles, model)
         if (model == null || provider == null) {
-            probeState.value = probeState.value.copy(
+            reload()
+            probeState.value = ProviderProbeUiState(
                 phase = ProbePhase.FAILURE,
                 operation = ProbeOperation.CONNECTION,
                 providerId = provider?.id,
@@ -288,7 +294,7 @@ class ProvidersViewModel @JvmOverloads constructor(
     }
 
     /** Requires a separate UI confirmation because capability checks may be billed. */
-    fun probe(modelId: String, approved: Boolean) {
+    fun probe(modelId: String, approved: Boolean, confirmed: ProviderCheckSelection = selection(modelId)) {
         if (!approved) return
         status.value = ""
         probeJob?.cancel()
@@ -296,9 +302,10 @@ class ProvidersViewModel @JvmOverloads constructor(
         val generation = ++probeGeneration
         busy.value = false
         val model = app.container.profiles.getModel(modelId)
-        val provider = model?.let { app.container.profiles.getProvider(it.providerId) }
+        val provider = confirmed.currentProvider(app.container.profiles, model)
         if (model == null || provider == null) {
-            probeState.value = probeState.value.copy(
+            reload()
+            probeState.value = ProviderProbeUiState(
                 phase = ProbePhase.FAILURE,
                 operation = ProbeOperation.CAPABILITY,
                 providerId = provider?.id,
@@ -389,7 +396,8 @@ class ProvidersViewModel @JvmOverloads constructor(
                         // The network result remains authoritative; a local
                         // audit write failure must not turn a successful probe
                         // into a connection failure in the UI.
-                        status.value = "能力探测完成，但验证记录未能保存。"
+                        status.value = runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app)
+                            .getString(R.string.provider_check_record_failed)
                     }
                     val latest = runCatching {
                         withContext(Dispatchers.IO) { app.container.profiles.getModel(model.id) }
@@ -451,13 +459,13 @@ class ProvidersViewModel @JvmOverloads constructor(
         // Public metadata has a separate lifetime: paid result/charged state and
         // editing availability must not depend on directory latency or storage.
         viewModelScope.launch {
-            if (refreshContextWindow(provider, model) != null) runCatching { reload() }
+            refreshContextWindow(provider, model)
         }
     }
 
     private suspend fun refreshContextWindow(provider: ProviderProfile, model: ModelProfile): Int? {
         if (model.contextLimitMode != ContextLimitMode.AUTO || model.contextWindowValue != null) return null
-        return withContext(Dispatchers.IO) {
+        val saved = withContext(Dispatchers.IO) {
             val fact = try { ContextWindowProducer().metadata(
                 contextWindowTarget(provider.id, provider.baseUrl, model.modelId),
             ) { target ->
@@ -468,11 +476,12 @@ class ProvidersViewModel @JvmOverloads constructor(
                 }
             } } catch (_: kotlinx.coroutines.TimeoutCancellationException) { return@withContext null }
             if (fact.value == null) return@withContext null
-            val saved = runCatching { app.container.profiles.recordContextWindow(
+            runCatching { app.container.profiles.recordContextWindow(
                 model.id, fact.value, fact.source, fact.target, fact.checkedAt, model.revision,
             ) }.getOrNull()
-            saved?.contextWindowValue
         }
+        // Closing the check must not suppress a valid catalog result or re-read both tables on Main.
+        return publishContextWindow(providers, models, provider, model, saved)
     }
 
     private fun adapterFor(provider: ProviderProfile): runtime.mobileagent.provider.ModelAdapter =
@@ -648,34 +657,11 @@ class ProvidersViewModel @JvmOverloads constructor(
     private fun elapsedMillis(started: Long): Long =
         ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0L)
 
-    private fun connectionStatus(result: ProviderConnectionResult): String = when (result) {
-        is ProviderConnectionResult.Success -> "连接成功。"
-        is ProviderConnectionResult.Failure -> "连接失败：${connectionErrorStatusLabel(result.code)}。"
-    }
+    private fun connectionStatus(result: ProviderConnectionResult): String =
+        runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app).providerConnectionSummary(result)
 
     private fun capabilityStatus(result: CapabilityProbeStatus, charged: Boolean): String =
-        when (result) {
-            CapabilityProbeStatus.SUCCEEDED -> "能力探测完成。"
-            CapabilityProbeStatus.PARTIAL -> "能力探测完成，部分项目未确认或不受支持。未确认不代表实际对话或工具不可用。"
-            CapabilityProbeStatus.FAILED -> "能力探测失败。这不是 Base URL 无效；请先看连接测试结果。"
-            CapabilityProbeStatus.PROFILE_ONLY -> "仅记录配置声明，未完成真实验证。"
-        } + if (charged) "可能产生服务商费用。" else "未发送可能计费请求。"
-
-    private fun connectionErrorStatusLabel(code: ProviderConnectionErrorCode): String = when (code) {
-        ProviderConnectionErrorCode.NETWORK_UNREACHABLE -> "网络不可达"
-        ProviderConnectionErrorCode.TLS_FAILURE -> "安全连接失败"
-        ProviderConnectionErrorCode.TIMEOUT -> "请求超时"
-        ProviderConnectionErrorCode.AUTH_FAILED -> "认证失败"
-        ProviderConnectionErrorCode.ENDPOINT_UNSUPPORTED -> "端点不支持"
-        ProviderConnectionErrorCode.MODEL_NOT_FOUND -> "模型不存在"
-        ProviderConnectionErrorCode.RATE_LIMITED -> "请求受限"
-        ProviderConnectionErrorCode.FEATURE_UNSUPPORTED -> "请求能力不支持"
-        ProviderConnectionErrorCode.PROVIDER_REJECTED -> "服务商拒绝请求"
-        ProviderConnectionErrorCode.INVALID_RESPONSE -> "响应无效"
-        ProviderConnectionErrorCode.CONFIG_INVALID -> "配置无效"
-        ProviderConnectionErrorCode.CREDENTIAL_UNAVAILABLE -> "凭据不可用"
-        ProviderConnectionErrorCode.UNKNOWN -> "未知错误"
-    }
+        runtime.mobileagent.ui.ActivityLocaleConfiguration().attach(app).providerCapabilitySummary(result, charged)
 
     private fun CapabilityCheckStatus.toProbeSummary(): String = when (this) {
         CapabilityCheckStatus.VERIFIED -> "verified"

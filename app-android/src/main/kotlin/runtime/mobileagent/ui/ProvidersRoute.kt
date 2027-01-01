@@ -126,8 +126,17 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
         deletePreviewReady = selectedId != null && preview?.providerId == selectedId,
         deleting = vm.deleting.value,
     )
+    fun displayedSelection(modelId: String) = runtime.mobileagent.ProviderCheckSelection(
+        providers.singleOrNull { it.id == selectedId },
+        selectedModels.singleOrNull { it.id == modelId },
+    )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
-        onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
+        onSelectProvider = {
+            if (selectedId != it) vm.status.value = ""
+            selectedProviderId = it
+            probeModelId = null
+            vm.clearProbe()
+        },
         onDraftChange = { nextDraft ->
             if (!vm.saving.value && vm.editorResult.value == null) {
                 if (providerDraft.vision != nextDraft.vision) vm.recordCapabilityToggle("image", nextDraft.vision)
@@ -190,19 +199,12 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
             }
         },
         onProbe = {
-            val model = selectedModels.firstOrNull()
-            if (model == null) {
-                probeModelId = "__none__"
-                vm.probe("__missing-model__", approved = true)
-            } else {
-                probeModelId = model.id
-                vm.probe(model.id, approved = true)
-            }
+            probeModelId = it
+            vm.probe(it, approved = true, confirmed = displayedSelection(it))
         },
         onTestConnection = {
-            val model = selectedModels.firstOrNull()
-            probeModelId = model?.id ?: "__missing-model__"
-            vm.testConnection(model?.id ?: "__missing-model__", approved = true)
+            probeModelId = it
+            vm.testConnection(it, approved = true, confirmed = displayedSelection(it))
         },
         onCloseProbe = { probeModelId = null; vm.clearProbe() }, onOpenMcpSettings = onOpenMcp,
     )
@@ -245,6 +247,7 @@ private fun providerModelFrom(model: runtime.mobileagent.domain.ModelProfile) =
         revision = model.revision,
         role = model.role.name,
         capabilities = model.capabilities,
+        endpoint = model.endpoint,
         contextLimit = model.contextLimit,
         outputLimit = model.effectiveOutputTokenLimit(),
         outputLimitMode = model.outputLimitMode.name,

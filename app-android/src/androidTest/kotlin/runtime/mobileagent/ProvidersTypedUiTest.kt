@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -18,6 +19,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -215,6 +219,134 @@ class ProvidersTypedUiTest {
         compose.runOnIdle { uiState.value = uiState.value.copy(language = "en-US") }
         compose.onNodeWithText("HTTP sends the API key and content without encryption. Use a trusted proxy and network; prefer HTTPS when available.", useUnmergedTree = true)
             .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun outputOnlyDifferencesMatchCardsAndDispatchTheChosenProfileAcrossReordering() {
+        val small = ProviderModelUi("a", "same", capabilities = setOf("stream"), outputLimit = 16)
+        val large = small.copy(id = "z", outputLimit = 128)
+        val ui = mutableStateOf(state(ProviderProbeUiState()).copy(
+            models = listOf(large, small), language = "en-US",
+        ))
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(ui.value.language) {
+                MaterialTheme {
+                    ProvidersScreen(ui.value, ProvidersActions(
+                        onProbe = { calls.add("probe:$it") },
+                        onTestConnection = { calls.add("connection:$it") },
+                    ))
+                }
+            }
+        }
+        fun text(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].map { it.text }
+        val first = text("provider.model.a.configuration").single()
+        val second = text("provider.model.z.configuration").single()
+        assertEquals("Configuration 1", first)
+        assertEquals("Configuration 2", second)
+
+        compose.onNodeWithTag("provider.capabilityProbe").performScrollTo().performClick()
+        assertTrue("$first · Chat · output manual 16" in text("provider.check.model.a"))
+        assertTrue("$second · Chat · output manual 128" in text("provider.check.model.z"))
+        compose.onNodeWithTag("provider.check.model.a").performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(small, large)) }
+        assertTrue("$first · Chat · output manual 16" in text("provider.check.model.a"))
+        compose.onNodeWithTag("provider.check.confirm").performClick()
+        assertEquals(second, text("provider.model.z.configuration").single())
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        assertTrue("$second · Chat · output manual 128" in text("provider.check.model.z"))
+        compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
+        compose.onNodeWithTag("provider.check.confirm").performClick()
+        compose.runOnIdle { assertEquals(listOf("probe:a", "connection:z"), calls) }
+    }
+
+    @Test
+    fun sameNameChecksDescribeScopeAndRequireReselectionAfterCapabilityChanges() {
+        val basic = ProviderModelUi("private-a", "repeated-name", capabilities = setOf("stream", "opaque-flag"))
+        val full = basic.copy(id = "private-b", capabilities = setOf("stream", "tools", "image"))
+        val twin = basic.copy(id = "private-c")
+        val ui = mutableStateOf(state(ProviderProbeUiState()).copy(
+            models = listOf(basic, full, twin), language = "en-US",
+        ))
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(ui.value.language) {
+                MaterialTheme { ProvidersScreen(ui.value, ProvidersActions(onProbe = { calls.add(it) })) }
+            }
+        }
+        fun row(model: ProviderModelUi) = compose.onNodeWithTag("provider.check.model.${model.id}")
+        fun labels(model: ProviderModelUi) =
+            row(model).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+
+        compose.onNodeWithTag("provider.capabilityProbe").performScrollTo().performClick()
+        val confirm = compose.onNodeWithTag("provider.check.confirm")
+        confirm.assertIsNotEnabled()
+        val first = labels(basic)
+        assertTrue("Possible checks: Metadata, Streaming" in first)
+        assertTrue("Possible checks: Metadata, Streaming, Tools, Images" in labels(full))
+        assertTrue(first != labels(twin))
+        assertTrue(first.none { it.contains("private-") || it.contains("opaque-flag") })
+        row(full).performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(twin, full, basic)) }
+        assertEquals(first, labels(basic))
+        confirm.assertIsEnabled()
+        val edited = full.copy(capabilities = setOf("stream", "image"))
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(twin, edited, basic)) }
+        confirm.assertIsNotEnabled()
+        assertTrue(calls.isEmpty())
+        row(edited).performScrollTo().performClick()
+        confirm.performClick()
+        compose.runOnIdle { assertEquals(listOf(edited.id), calls) }
+
+        compose.runOnIdle { ui.value = ui.value.copy(language = "zh-CN") }
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        assertTrue("已配置能力：流式输出、图片输入" in labels(edited))
+        compose.onNodeWithTag("provider.check.cancel").performClick()
+    }
+
+    @Test
+    fun multiModelChecksRequireTheDisplayedTargetEvenWhenTheListChanges() {
+        val alpha = ProviderModelUi("a", "alpha")
+        val zeta = ProviderModelUi("z", "zeta")
+        val ui = mutableStateOf(state(ProviderProbeUiState()).copy(models = listOf(alpha, zeta)))
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ProvidersScreen(
+                    state = ui.value,
+                    actions = ProvidersActions(
+                        onTestConnection = { calls.add("connection:$it") },
+                        onProbe = { calls.add("capability:$it") },
+                    ),
+                )
+            }
+        }
+        val confirm = compose.onNodeWithTag("provider.check.confirm")
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        confirm.assert(isNotEnabled())
+        compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(zeta, alpha)) }
+        confirm.assert(isEnabled()).performClick()
+        compose.runOnIdle { assertEquals(listOf("connection:z"), calls) }
+
+        compose.onNodeWithTag("provider.capabilityProbe").performScrollTo().performClick()
+        confirm.assert(isNotEnabled())
+        compose.onNodeWithTag("provider.check.model.z").performScrollTo().performClick()
+        compose.runOnIdle { ui.value = ui.value.copy(models = listOf(alpha)) }
+        confirm.assert(isNotEnabled())
+        compose.onNodeWithTag("provider.check.model.a").performScrollTo().performClick()
+        confirm.assert(isEnabled()).performClick()
+        compose.runOnIdle { assertEquals(listOf("connection:z", "capability:a"), calls) }
+
+        compose.onNodeWithTag("provider.testConnection").performScrollTo().performClick()
+        compose.onNodeWithTag("provider.check.target").assertExists()
+        compose.runOnIdle {
+            val newProvider = ui.value.providers.single().copy(baseUrl = "https://other.invalid")
+            ui.value = ui.value.copy(providers = listOf(newProvider))
+        }
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(2, calls.size) }
     }
 
     @Test

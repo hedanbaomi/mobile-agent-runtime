@@ -139,6 +139,24 @@ class BuiltinToolsTest {
     }
 
     @Test
+    fun calculatorReturnsFiniteJsonOrAnInvalidResultWithoutEchoingTheExpression() {
+        val tools = broker(caps = emptySet())
+        val valid = ToolCall("ratio", "calculator", """{"expression":"２００×１２．５％"}""")
+        val first = tools.invoke(valid)
+        assertEquals(ToolResult.Value("""{"value":25.0}"""), first)
+        assertEquals(first, tools.invoke(valid))
+        val malformed = listOf("1/0", "0/0", "1 2", "12982..300", "9".repeat(400))
+        malformed.forEachIndexed { index, expression ->
+            val call = ToolCall("invalid-$index", "calculator", """{"expression":"$expression"}""")
+            val result = tools.invoke(call)
+            assertTrue(result is ToolResult.Invalid)
+            assertFalse((result as ToolResult.Invalid).reason.contains(expression))
+            assertEquals(result, tools.invoke(call))
+        }
+        assertTrue(tools.invoke(valid.copy(argumentsJson = """{"expression":"2+2"}""")) is ToolResult.Invalid)
+    }
+
+    @Test
     fun promptCannotGrantHttp() {
         val result = broker(caps = setOf("knowledge.search")).invoke(
             ToolCall("h", "http_request", """{"url":"https://api.example.com/v1"}"""),

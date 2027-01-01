@@ -43,9 +43,10 @@ internal fun markdownBlocks(source: String): List<MarkdownBlock> {
     var index = 0
     while (index < lines.size) {
         val line = lines[index]
+        val trimmed = line.trimStart()
         when {
-            line.trimStart().matches(codeFence) -> {
-                val fence = line.trimStart().takeWhile { it == line.trimStart().first() }
+            trimmed.matches(codeFence) -> {
+                val fence = trimmed.takeWhile { it == trimmed.first() }
                 val code = mutableListOf<String>()
                 index++
                 while (index < lines.size) {
@@ -67,7 +68,7 @@ internal fun markdownBlocks(source: String): List<MarkdownBlock> {
                 val heading = headingPattern.matchEntire(line)
                 blocks += when {
                     heading != null -> MarkdownBlock("heading", heading.groupValues[2], heading.groupValues[1].length)
-                    line.trimStart().startsWith("> ") -> MarkdownBlock("quote", line.trimStart().removePrefix("> "))
+                    trimmed.startsWith("> ") -> MarkdownBlock("quote", trimmed.removePrefix("> "))
                     line.matches(bulletLine) -> MarkdownBlock("text", line.replaceFirst(bulletMarker, "$1• "))
                     else -> MarkdownBlock("text", line)
                 }

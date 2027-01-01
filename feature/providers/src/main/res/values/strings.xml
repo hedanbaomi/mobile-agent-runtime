@@ -8,7 +8,7 @@
     <string name="ui_add_provider_bf4c9732" formatted="false">Add provider</string>
     <string name="ui_api_format_s_b2e6629e">API format: %1$s</string>
     <string name="ui_automatic_70aefbbf" formatted="false">Automatic</string>
-    <string name="ui_base_url_434ba70e" formatted="false">Base URL</string>
+    <string name="ui_base_url_434ba70e" formatted="false">Base URL (required)</string>
     <string name="ui_provider_endpoint_help">Supports HTTP/HTTPS, custom ports and proxy path prefixes. Enter the API base URL supplied by your provider.</string>
     <string name="ui_provider_http_warning">HTTP sends the API key and content without encryption. Use a trusted proxy and network; prefer HTTPS when available.</string>
     <string name="ui_cancel_998b9c48" formatted="false">Cancel</string>
@@ -36,7 +36,7 @@
     <string name="ui_model_response_normal_s_ms_9996fbc3">Model response normal · %1$s ms</string>
     <string name="ui_models_and_capabilities_1b9330b3" formatted="false">Models and capabilities</string>
     <string name="ui_models_c9b1f445" formatted="false"> models</string>
-    <string name="ui_name_dd4dc4c5" formatted="false">Name</string>
+    <string name="ui_name_dd4dc4c5" formatted="false">Name (required)</string>
     <string name="ui_no_model_metadata_is_available_62aa07af" formatted="false">Add a model to test the connection and check its capabilities.</string>
     <string name="ui_no_providers_configured_d8e9b861" formatted="false">No providers configured</string>
     <string name="ui_open_mcp_settings_4c0d5a3a" formatted="false">Open MCP settings</string>

@@ -5,6 +5,8 @@ package runtime.mobileagent
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
@@ -470,6 +472,16 @@ class ChatViewModel internal constructor(
     ) = imageDraft.attach(uploads, rejected, forSession, forAgent)
 
     fun removePendingImage(id: String) = imageDraft.remove(id)
+    fun movePendingImage(id: String, offset: Int) = imageDraft.move(id, offset)
+
+    // BitmapFactory cannot cancel a decode already in progress. Do not overlap rapid selections.
+    private val imagePreviewLock = Mutex()
+
+    suspend fun previewPendingImage(id: String): Bitmap? = imagePreviewLock.withLock {
+        val upload = imageDraft.uploadForPreview(id) ?: return@withLock null
+        val preview = withContext(storageDispatcher) { ChatImagePicker.preview(upload) }
+        preview.takeIf { imageDraft.uploadForPreview(id) === upload }
+    }
 
     fun acknowledgeUnknown() {
         unknownRetry.value?.let { container.runs.acknowledgeUnknown(it, true) }

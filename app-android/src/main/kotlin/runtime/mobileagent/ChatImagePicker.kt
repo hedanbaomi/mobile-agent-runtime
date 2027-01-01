@@ -38,7 +38,7 @@ internal object ChatImagePicker {
             val type = runCatching { resolver.getType(uri) }
             ChatImageSource(type.getOrNull(), declaredSize(resolver, uri), type.isFailure) { resolver.openInputStream(uri) }
         }
-        return withOverflow(read(sources, if (thumbnails) ::thumbnail else { _ -> null }), uris.size)
+        return withOverflow(read(sources, if (thumbnails) { bytes -> thumbnail(bytes) } else { _ -> null }), uris.size)
     }
 
     fun read(sources: List<ChatImageSource>, preview: (ByteArray) -> Bitmap?): ChatImagePickResult {
@@ -79,13 +79,24 @@ internal object ChatImagePicker {
     }.getOrNull()
 
     /** Bounds are read before any pixel allocation; the preview is sampled to a small edge. */
-    private fun thumbnail(bytes: ByteArray): Bitmap? {
+    internal fun preview(upload: ChatImageUpload): Bitmap? = try {
+        thumbnail(upload.bytes(), minEdge = 1024, maxEdge = 2048)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun thumbnail(
+        bytes: ByteArray,
+        minEdge: Int = THUMBNAIL_EDGE,
+        maxEdge: Int = THUMBNAIL_MAX_EDGE,
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
-        while ((bounds.outWidth / (sample * 2) >= THUMBNAIL_EDGE && bounds.outHeight / (sample * 2) >= THUMBNAIL_EDGE) ||
-            maxOf(bounds.outWidth, bounds.outHeight) / sample > THUMBNAIL_MAX_EDGE) sample *= 2
+        val short = minOf(bounds.outWidth, bounds.outHeight)
+        val long = maxOf(bounds.outWidth, bounds.outHeight)
+        while (short / (sample * 2) >= minEdge || long / sample > maxEdge) sample *= 2
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 

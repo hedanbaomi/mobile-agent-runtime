@@ -1,0 +1,8 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="chat_quote_action">引用追问</string>
+    <string name="chat_quote_help">选中的段落会放在草稿前面。你可以继续编辑，确认后再发送。</string>
+    <string name="chat_quote_insert">插入（%1$d）</string>
+    <string name="chat_quote_cancel">取消</string>
+</resources>

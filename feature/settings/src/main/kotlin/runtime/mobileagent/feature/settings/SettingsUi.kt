@@ -301,6 +301,8 @@ fun SettingsScreen(
         PhoneControlPage.CHANNEL -> SettingsSection.CHANNEL
         null -> page
     }
+    // Keep a filter while visiting a section, but never persist typed text to saved state.
+    var find by remember { mutableStateOf("") }
     val homeScroll = rememberScrollState()
     val scroll = if (section == null) homeScroll else androidx.compose.runtime.key(section) { rememberScrollState() }
     val apiKey = drafts.key(state.webSearchProviderId)
@@ -372,11 +374,13 @@ fun SettingsScreen(
             }
         }
         when (section) {
-            null -> {
-                PhoneControlOverview(state, state.channelSummary(zh)) { page = it }
-                AppearanceSettings(state, actions, zh, notificationSettings)
-                SettingsDirectory(onSelect = { page = it }, onAbout = actions.onOpenAbout)
-            }
+            null -> SettingsHome(
+                actions, find, { find = it }, { page = it },
+                phone = { PhoneControlOverview(state, state.channelSummary(zh)) { page = it } },
+                mcpEnabled = state.mcpEntryEnabled,
+                notificationsAvailable = notificationSettings != null,
+                appearance = { AppearanceSettings(state, actions, zh, notificationSettings, it) },
+            )
             SettingsSection.CHANNEL -> AuthoritySettingsCard(state, actions, zh, Modifier)
             SettingsSection.SCREEN -> ScreenObservationCard(state, actions, state.channelSummary(zh)) {
                 if (phoneShortcut != null) {
@@ -400,35 +404,47 @@ fun SettingsScreen(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun AppearanceSettings(state: SettingsUiState, actions: SettingsActions, zh: Boolean,
-    notificationSettings: (@Composable () -> Unit)?) {
-    var languageMenu by remember { mutableStateOf(false) }
+    notificationSettings: (@Composable () -> Unit)?,
+    controls: List<AppearanceControl>,
+) {
     var themeMenu by remember { mutableStateOf(false) }
+    if (controls.size > 1) DirectoryHeading(R.string.sett_appearance_language)
     Card(Modifier.fillMaxWidth().testTag("settings.appearance")) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.sett_appearance_language), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val systemLabel = if (zh) "跟随系统" else "System"
-            val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
-            val preference = state.languagePreference ?: state.language
-            val languageLabel = languageChoices.firstOrNull { it.first == preference }?.second ?: preference
-            SelectorRow(if (zh) "语言" else "Language", languageLabel, { languageMenu = true }) {
-                DropdownMenu(languageMenu, { languageMenu = false }) {
+            if (AppearanceControl.LANGUAGE in controls) {
+                val languageChoices = listOf("zh-CN" to "简体中文", "en-US" to "English", "system" to systemLabel)
+                val preference = state.languagePreference ?: state.language
+                // Changing locale recreates the Activity. On Android 8 a closing popup can
+                // retain input focus across that recreation and leave the new window without IME.
+                Text(if (zh) "语言" else "Language")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     languageChoices.forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { languageMenu = false; actions.onLanguage(key) })
+                        val selected = key == preference
+                        FilterChip(
+                            selected = selected,
+                            onClick = { if (!selected) actions.onLanguage(key) },
+                            label = { Text(label) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("settings.language.$key"),
+                        )
                     }
                 }
             }
-            val themeChoices = listOf("system" to systemLabel, "light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff")
-            val themeLabel = if (state.themeMode == "system") systemLabel
-                else themeChoices.firstOrNull { it.first == state.themeMode }?.second ?: state.themeMode
-            SelectorRow(if (zh) "主题" else "Theme", themeLabel, { themeMenu = true }) {
-                DropdownMenu(themeMenu, { themeMenu = false }) {
-                    themeChoices.forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
+            if (AppearanceControl.THEME in controls) {
+                val themeChoices = listOf("system" to systemLabel, "light" to if (zh) "浅色" else "Light", "dark" to if (zh) "深色" else "Dark", "66ccff" to "66ccff")
+                val themeLabel = if (state.themeMode == "system") systemLabel
+                    else themeChoices.firstOrNull { it.first == state.themeMode }?.second ?: state.themeMode
+                SelectorRow(if (zh) "主题" else "Theme", themeLabel, { themeMenu = true }) {
+                    DropdownMenu(themeMenu, { themeMenu = false }) {
+                        themeChoices.forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { themeMenu = false; actions.onTheme(key) })
+                        }
                     }
                 }
             }
-            notificationSettings?.invoke()
+            if (AppearanceControl.NOTIFICATIONS in controls) notificationSettings?.invoke()
         }
     }
 }

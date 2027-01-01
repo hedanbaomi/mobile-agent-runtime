@@ -16,6 +16,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -76,6 +79,42 @@ class ChatImageComposerUiTest {
     }
 
     @Test
+    fun reviewUsesImageIdentityWhenMovingAndNeverSends() {
+        var current by mutableStateHolder(state(2))
+        var sends = 0
+        val bitmap = android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.setContent {
+            MaterialTheme {
+                ConversationScreen(state = current, actions = ChatActions(
+                    onPreviewPendingImage = { bitmap },
+                    onMovePendingImage = { id, delta ->
+                        val order = current.pendingImages.toMutableList()
+                        val source = order.indexOfFirst { it.id == id }
+                        order.add(source + delta, order.removeAt(source))
+                        current = current.copy(pendingImages = order)
+                    },
+                    onSend = { sends++ },
+                ))
+            }
+        }
+        compose.onNodeWithTag("conversation.images.review").performClick()
+        compose.onNodeWithTag("conversation.images.preview").assertIsDisplayed().performTouchInput { doubleClick() }
+        compose.onNodeWithTag("conversation.images.earlier").assertIsNotEnabled()
+        compose.onNodeWithTag("conversation.images.later").performClick()
+        compose.onNodeWithTag("conversation.images.later").assertIsNotEnabled()
+        compose.onNodeWithTag("conversation.images.previous").performClick()
+        compose.onNodeWithTag("conversation.images.earlier").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(listOf("image-2", "image-1"), current.pendingImages.map { it.id })
+            assertEquals(0, sends)
+            current = current.copy(streaming = true)
+        }
+        compose.onNodeWithTag("conversation.images.later").assertDoesNotExist()
+        compose.onNodeWithTag("conversation.images.done").performClick()
+        compose.onNodeWithTag("conversation.images.preview").assertDoesNotExist()
+    }
+
+    @Test
     fun shortKeyboardViewportKeepsAttachmentsAndControlsReachable() {
         val removed = mutableListOf<String>()
         var sendCount = 0
@@ -85,7 +124,8 @@ class ChatImageComposerUiTest {
                     state = state(3).copy(input = "First\nSecond\nThird\nFourth"),
                     modifier = Modifier.height(112.dp),
                     headerInShell = true,
-                    actions = ChatActions(onSend = { sendCount++ }, onPickImages = {}, onRemovePendingImage = { removed += it }),
+                    actions = ChatActions(onSend = { sendCount++ }, onPickImages = {}, onRemovePendingImage = { removed += it },
+                        onPreviewPendingImage = { null }),
                 )
             }
         }
@@ -101,6 +141,8 @@ class ChatImageComposerUiTest {
             target.performClick()
         }
         assertEquals(listOf("image-1"), removed)
+        compose.onNodeWithTag("conversation.images.review").performScrollTo().performClick()
+        compose.onNodeWithTag("conversation.images.done").assertIsDisplayed().performClick()
         assertEquals(1, sendCount)
     }
 

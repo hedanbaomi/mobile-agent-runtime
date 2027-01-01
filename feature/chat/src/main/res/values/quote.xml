@@ -1,0 +1,8 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="chat_quote_action">Quote reply</string>
+    <string name="chat_quote_help">Choose passages to insert above your draft. Edit before sending.</string>
+    <string name="chat_quote_insert">Insert (%1$d)</string>
+    <string name="chat_quote_cancel">Cancel</string>
+</resources>

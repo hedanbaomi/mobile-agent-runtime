@@ -407,6 +407,8 @@ data class ChatActions(
     val onOpenWorkspacePicker: () -> Unit = {},
     /** Opens the SAF/workspace picker for a specific Agent without creating a session. */
     val onAuthorizeWorkspaceForAgent: (String) -> Unit = {},
+    val onMovePendingImage: ((String, Int) -> Unit)? = null,
+    val onPreviewPendingImage: (suspend (String) -> Bitmap?)? = null,
 )
 
 @Composable
@@ -585,6 +587,7 @@ private fun ChatConversationContent(
             val activeFind = find?.takeIf { it.activeIn(state) }
             val finding = activeFind != null
             val shortViewport = shortTranscriptViewport(finding)
+            val quote = rememberQuoteAction(state, actions, input)
             // Measure the composer (including the IME) before banners. A long status, a
             // default workspace notice or a recovery action cannot take away the input row.
             Column(Modifier.weight(1f).fillMaxWidth()) {
@@ -796,6 +799,7 @@ private fun ChatConversationContent(
                                     item = item,
                                     citations = state.citations,
                                     onCitation = actions.onOpenCitation,
+                                    onQuote = quote,
                                     zh = state.language.equals("zh-CN", true),
                                     shortViewport = shortViewport,
                                     working = item == timeline.lastOrNull() && (state.streaming || state.pendingTool != null),
@@ -1191,6 +1195,7 @@ private fun MessageBubble(
     item: ChatTimelineItem,
     citations: List<ChatCitationUi>,
     onCitation: (String) -> Unit,
+    onQuote: ((List<String>) -> Unit)?,
     zh: Boolean,
     working: Boolean = false,
     shortViewport: Boolean,
@@ -1281,7 +1286,7 @@ private fun MessageBubble(
                 // In a short landscape IME viewport the 48 dp copy row would hide the reply.
                 // Keep text selection and tool details available. Copy returns with the keyboard down.
                 if (!working && (tools.isNotEmpty() || (!shortViewport && !presentation?.copyText.isNullOrBlank()))) {
-                    ReplyActions(tools.size, message.id, zh, presentation?.copyText.orEmpty()) { toolsOpen = true }
+                    ReplyActions(tools.size, message.id, zh, presentation?.copyText.orEmpty(), onQuote) { toolsOpen = true }
                 }
             }
         }
@@ -1290,18 +1295,7 @@ private fun MessageBubble(
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun ReplyActions(toolCount: Int, id: String, zh: Boolean, text: String, onTools: () -> Unit) {
-    if (toolCount == 0) {
-        CopyReplyButton(id, zh, text)
-    } else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (text.isNotBlank()) CopyReplyButton(id, zh, text)
-        ToolDetailsButton(id, toolCount, zh, onTools)
-    }
-}
-
-@Composable
-private fun CopyReplyButton(id: String, zh: Boolean, text: String) {
+internal fun CopyReplyButton(id: String, zh: Boolean, text: String) {
     var copied by remember(id, text) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val copy = { clipboard.setText(AnnotatedString(text)); copied = true }
@@ -1321,7 +1315,7 @@ private fun CopyReplyButton(id: String, zh: Boolean, text: String) {
 }
 
 @Composable
-private fun ToolDetailsButton(messageId: String, count: Int, zh: Boolean, onClick: () -> Unit) {
+internal fun ToolDetailsButton(messageId: String, count: Int, zh: Boolean, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = Modifier.testTag("conversation.tools.open.$messageId")) {
         Text(stringResource(R.string.ui_tool_records_s_42bfa81f, (count)))
     }
@@ -1440,6 +1434,7 @@ internal fun PendingImageStrip(
     removable: Boolean,
     onRemove: (String) -> Unit,
     inline: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -1488,6 +1483,7 @@ internal fun PendingImageStrip(
             }
             }
         }
+        trailing?.invoke()
     }
 }
 

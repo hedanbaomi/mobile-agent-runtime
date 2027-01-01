@@ -710,6 +710,8 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
             ))
         },
         onRemovePendingImage = vm::removePendingImage,
+        onMovePendingImage = vm::movePendingImage,
+        onPreviewPendingImage = vm::previewPendingImage,
         onToggleDegradation = vm::degrade, onSelectSession = vm::selectSession,
         onNewSession = { vm.newSessionAsync() }, onSelectAgent = vm::selectAgent,
         onNewSessionForAgent = { agentId -> vm.selectAgent(agentId); vm.newSessionAsync(); Unit },

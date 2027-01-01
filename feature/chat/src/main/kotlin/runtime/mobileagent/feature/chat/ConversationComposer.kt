@@ -92,6 +92,17 @@ private fun ComposerContents(
     val editable = state.pendingTool == null && !state.selectedSessionArchived && !state.loading
     val ready = editable && !state.streaming && (text.isNotBlank() || state.pendingImages.isNotEmpty())
     val label = stringResource(R.string.chat_message)
+    var review by remember(state.selectedSessionId, state.selectedAgentId, hasImages) { mutableStateOf(false) }
+    val viewImages: (@Composable () -> Unit)? = if (hasImages && actions.onPreviewPendingImage != null) {
+        { ImageReviewButton(state.pendingImages.size) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+            review = true
+        } }
+    } else null
+    if (review && hasImages) {
+        ImageReviewDialog(state.pendingImages, actions, editable && !state.streaming) { review = false }
+    }
     fun submit() {
         if (!ready) return
         focusManager.clearFocus(force = true)
@@ -102,13 +113,16 @@ private fun ComposerContents(
         Modifier.fillMaxWidth().padding(top = if (short) 0.dp else 6.dp, bottom = if (short) 4.dp else 10.dp),
     ) {
         if (hasImages && !short) {
-            PendingImageStrip(state.pendingImages, editable && !state.streaming, actions.onRemovePendingImage)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                viewImages?.invoke()
+                PendingImageStrip(state.pendingImages, editable && !state.streaming, actions.onRemovePendingImage)
+            }
         }
         val shape = RoundedCornerShape(26.dp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             if (hasImages && short) {
                 Box(Modifier.width(72.dp).padding(end = 8.dp)) {
-                    PendingImageStrip(state.pendingImages, editable && !state.streaming, actions.onRemovePendingImage, inline = true)
+                    PendingImageStrip(state.pendingImages, editable && !state.streaming, actions.onRemovePendingImage, inline = true, trailing = viewImages)
                     if (state.pendingImages.size > 1) {
                         val count = state.pendingImages.size
                         val label = stringResource(R.string.chat_pending_count, count)

@@ -1,0 +1,14 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="chat_review_images">View %1$d</string>
+    <string name="chat_image_position">Image %1$d of %2$d</string>
+    <string name="chat_image_info">%1$s · %2$d KiB · Preview only. Originals send in this order.</string>
+    <string name="chat_image_done">Done</string>
+    <string name="chat_no_preview">No preview available</string>
+    <string name="chat_image_previous">Previous</string>
+    <string name="chat_image_next">Next</string>
+    <string name="chat_image_earlier">Move earlier</string>
+    <string name="chat_image_later">Move later</string>
+    <string name="chat_image_zoom">Toggle zoom</string>
+</resources>

@@ -407,6 +407,8 @@ data class ChatActions(
     val onOpenWorkspacePicker: () -> Unit = {},
     /** Opens the SAF/workspace picker for a specific Agent without creating a session. */
     val onAuthorizeWorkspaceForAgent: (String) -> Unit = {},
+    val onMovePendingImage: ((String, Int) -> Unit)? = null,
+    val onPreviewPendingImage: (suspend (String) -> Bitmap?)? = null,
 )
 
 @Composable
@@ -1440,6 +1442,7 @@ internal fun PendingImageStrip(
     removable: Boolean,
     onRemove: (String) -> Unit,
     inline: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -1488,6 +1491,7 @@ internal fun PendingImageStrip(
             }
             }
         }
+        trailing?.invoke()
     }
 }
 

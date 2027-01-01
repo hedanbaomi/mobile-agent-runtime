@@ -15,6 +15,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.performTextInput
+import runtime.mobileagent.feature.settings.PromptWriteFeedback
+import runtime.mobileagent.feature.settings.SettingsEditDrafts
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -281,5 +286,50 @@ class PhoneSetupExperienceTest {
         screen.assertTextContains("服务已连接，已开启辅助操作")
         compose.runOnIdle { state.value = state.value.copy(screenActionsSupported = false, screenActionChannelReady = false) }
         screen.assertTextContains("当前版本仅支持读屏")
+    }
+
+    @Test fun promptWriteDoesNotOfferDiscardWhileWritingAndKeepsInputOnFailure() {
+        val drafts = SettingsEditDrafts()
+        lateinit var shell: runtime.mobileagent.ui.ShellDraftState
+        val route = runtime.mobileagent.ui.AppRoutes.SETTINGS
+        var submitted = ""
+        compose.setContent {
+            shell = runtime.mobileagent.ui.rememberShellDraftState()
+            runtime.mobileagent.ui.WatchSettingsWrite(shell, drafts)
+            AppLocalizedResources("zh-CN") {
+                SettingsScreen(SettingsUiState(globalRootPromptUnlocked = true, promptFeedback = drafts.promptFeedback),
+                    SettingsActions(onSaveRootPrompt = { submitted = it; drafts.beginPromptWrite() }),
+                    drafts = drafts, onDraftChanged = { value, discard -> shell.register(route, value, discard, route) },
+                    onRequestClose = { shell.requestClose(route) })
+            }
+        }
+        compose.onNodeWithTag("settings.open.prompt").performScrollTo().performClick()
+        val field = compose.onNodeWithTag("settings.root_prompt.input")
+        field.performScrollTo().performTextInput("draft retained")
+        compose.runOnIdle { assertEquals(true, shell.editorDirty) }
+        val save = compose.onNodeWithText("保存覆盖")
+        save.performScrollTo().performClick()
+        save.assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(true, shell.saving)
+            shell.requestClose(route)
+            shell.requestRoute(runtime.mobileagent.ui.AppRoutes.CHAT, route) { error("left while writing") }
+            assertEquals(false, shell.unsavedDialog)
+            assertEquals("draft retained", submitted)
+            drafts.finishPromptWrite(PromptWriteFeedback.FAILED)
+            assertEquals(false, shell.saving)
+            shell.requestClose(route)
+            assertEquals(true, shell.unsavedDialog)
+            shell.keepEditing()
+        }
+        field.assertTextContains("draft retained")
+        save.assertIsEnabled()
+        compose.runOnIdle { assertEquals(true, shell.editorDirty) }
+        save.performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(true, shell.saving)
+            drafts.finishPromptWrite(PromptWriteFeedback.SAVED)
+            assertEquals(false, shell.saving)
+        }
     }
 }

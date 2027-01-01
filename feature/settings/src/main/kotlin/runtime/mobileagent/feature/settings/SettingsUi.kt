@@ -182,6 +182,7 @@ data class SettingsUiState(
     val globalRootPrompt: String = "",
     val globalRootPromptOverride: String? = null,
     val globalRootPromptUnlocked: Boolean = false,
+    val promptFeedback: PromptWriteFeedback = PromptWriteFeedback.IDLE,
     val globalRootPromptRevision: Int = 0,
     val globalRootPromptUpdatedAt: String = "",
     val webSearchConfigured: Boolean = false,
@@ -325,7 +326,7 @@ fun SettingsScreen(
         }
     })
     val close = remember { { latestClose() } }
-    val back = onRequestClose ?: close
+    val back: () -> Unit = { if (!drafts.writing.value) (onRequestClose ?: close)() }
     LaunchedEffect(phoneShortcut != null) {
         if (phoneShortcut != null) {
             drafts.clear()
@@ -343,7 +344,9 @@ fun SettingsScreen(
         }
     }
     LaunchedEffect(title) { onPageChanged?.invoke(title, if (section != null) back else null) }
-    LaunchedEffect(section, dirty) { onDraftChanged?.invoke(dirty, if (section != null) close else null) }
+    LaunchedEffect(section, dirty) {
+        onDraftChanged?.invoke(dirty, if (section != null) close else null)
+    }
     Column(
         modifier.fillMaxSize()
             .verticalScroll(scroll)
@@ -502,6 +505,8 @@ private fun SearchSettings(state: SettingsUiState, actions: SettingsActions, zh:
 
 @Composable
 private fun PromptSettings(state: SettingsUiState, actions: SettingsActions, draftPrompt: String, edit: (String) -> Unit) {
+    val feedback = state.promptFeedback
+    val busy = feedback == PromptWriteFeedback.WRITING
     Card(Modifier.fillMaxWidth().testTag("settings.root_prompt")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -509,19 +514,26 @@ private fun PromptSettings(state: SettingsUiState, actions: SettingsActions, dra
                 style = MaterialTheme.typography.bodySmall,
             )
             if (!state.globalRootPromptUnlocked) {
-                OutlinedButton(onClick = actions.onUnlockRootPrompt) { Text(stringResource(R.string.sett_root_prompt_unlock)) }
+                OutlinedButton(enabled = !busy, onClick = actions.onUnlockRootPrompt) {
+                    Text(stringResource(R.string.sett_root_prompt_unlock))
+                }
             } else {
-                OutlinedTextField(draftPrompt, edit, minLines = 4,
+                OutlinedTextField(draftPrompt, edit, readOnly = busy, minLines = 4,
                     modifier = Modifier.fillMaxWidth().testTag("settings.root_prompt.input"))
                 ActionRow {
-                    Button(onClick = { actions.onSaveRootPrompt(draftPrompt) }) { Text(stringResource(R.string.sett_root_prompt_save)) }
-                    OutlinedButton(onClick = actions.onRestoreRootPrompt) { Text(stringResource(R.string.sett_root_prompt_restore)) }
+                    Button(enabled = !busy, onClick = { actions.onSaveRootPrompt(draftPrompt) }) {
+                        Text(stringResource(R.string.sett_root_prompt_save))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = actions.onRestoreRootPrompt) {
+                        Text(stringResource(R.string.sett_root_prompt_restore))
+                    }
                 }
                 Text(
                     "r${state.globalRootPromptRevision} · ${state.globalRootPromptUpdatedAt}",
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
+            feedback.message?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

@@ -30,4 +30,22 @@ class SettingsEditDraftsTest {
         assertEquals("", drafts.key("tavily"))
         assertEquals("", drafts.key("exa"))
     }
+
+    @Test
+    fun failedPromptWriteRetainsDraftAndSuccessOnlyClearsPrompt() {
+        val drafts = SettingsEditDrafts()
+        drafts.changeKey("brave", "search draft")
+        drafts.changePrompt("stored", "edited")
+        drafts.beginPromptWrite()
+        drafts.changePrompt("stored", "late edit")
+        drafts.finishPromptWrite(PromptWriteFeedback.FAILED)
+        assertEquals("edited", drafts.prompt("stored"))
+
+        drafts.beginPromptWrite()
+        drafts.finishPromptWrite(PromptWriteFeedback.SAVED)
+        assertEquals("normalized", drafts.prompt("normalized"))
+        assertEquals("search draft", drafts.key("brave"))
+        drafts.changePrompt("normalized", "next")
+        assertEquals(PromptWriteFeedback.IDLE, drafts.promptFeedback)
+    }
 }

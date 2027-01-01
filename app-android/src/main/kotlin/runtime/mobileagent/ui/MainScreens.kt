@@ -55,7 +55,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.withResumed
+import runtime.mobileagent.openGuidedEditor
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
@@ -451,10 +451,10 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 },
                             )
                         }
-                        composable(AppRoutes.AGENTS) {
+                        composable(AppRoutes.AGENTS) { agentEntry ->
                             val targetAgentId = pendingAgentId
                             AgentsRoute(
-                                it,
+                                agentEntry,
                                 draftState,
                                 chinese,
                                 ::requestRoute,
@@ -466,11 +466,13 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                                 onInitialAgentConsumed = { pendingAgentId = null },
                                 startSetup = setupRoute == AppRoutes.AGENTS,
                                 consumeSetup = { setupRoute = null },
+                                requested = route == AppRoutes.AGENTS,
                                 onConfigured = { id ->
-                                    if (route == AppRoutes.AGENTS) {
+                                    if (route == AppRoutes.AGENTS && navController.currentBackStackEntry == agentEntry) {
                                         chatVm.selectAgent(id)
                                         requestRoute(AppRoutes.CHAT)
                                     }
+                                    route == AppRoutes.CHAT
                                 },
                                 onConversationCreated = { conversationId -> chatVm.selectSession(conversationId) },
                             )
@@ -770,7 +772,7 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
     onRequestEditorClose: () -> Unit, onEditorState: (String, Boolean, (() -> Unit)?) -> Unit,
     onShellDetail: (String, String?, (() -> Unit)?) -> Unit, compact: Boolean,
     initialAgentId: String? = null, onInitialAgentConsumed: () -> Unit = {},
-    startSetup: Boolean, consumeSetup: () -> Unit, onConfigured: (String) -> Unit,
+    startSetup: Boolean, consumeSetup: () -> Unit, requested: Boolean, onConfigured: (String) -> Boolean,
     onConversationCreated: (String) -> Unit = {}) {
     val vm: runtime.mobileagent.AgentsViewModel = viewModel(viewModelStoreOwner = entry)
     EditorSaveFeedback(vm.saving, draftState, runtime.mobileagent.R.string.agent_saving)
@@ -837,25 +839,23 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
         }
         onInitialAgentConsumed()
     }
-    var guided by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(startSetup) {
         if (startSetup) {
-            if (initialAgentId == null && vm.state.value.editor == null) {
-                guided = true
-                vm.openEditor(null)
-            }
+            if (initialAgentId == null) vm.openGuidedEditor()
             consumeSetup()
         }
     }
-    val configuredId = vm.configuredAgentId
-    LaunchedEffect(entry, configuredId) {
+    val configuredId = vm.setupReturn.pending
+    LaunchedEffect(entry, configuredId, requested) {
         val id = configuredId ?: return@LaunchedEffect
-        entry.lifecycle.withResumed {
-            if (vm.consumeSetupResult(id) && guided) {
-                guided = false
-                onEditorState(AppRoutes.AGENTS, false, null)
-                onConfigured(id)
-            }
+        if (!requested) {
+            // A deliberate departure wins over an automatic return to chat.
+            vm.setupReturn.discard(id)
+            return@LaunchedEffect
+        }
+        vm.setupReturn.deliver(entry.lifecycle, id) {
+            onEditorState(AppRoutes.AGENTS, false, null)
+            onConfigured(id)
         }
     }
     val characterImport = vm.characterImports.state.value
@@ -962,7 +962,7 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
         editor = baseState.editor?.copy(workspaceAccess = workspaceAccess),
         workspaceSelectionBusy = workspaceBusy || vm.saving.value,
     )
-    val discard = remember(vm) { { guided = false; vm.closeEditor() } }
+    val discard = remember(vm) { { vm.closeEditor() } }
     LaunchedEffect(state.editorDirty) { onEditorState(AppRoutes.AGENTS, state.editorDirty, discard) }
     LaunchedEffect(state.editor != null, state.editor?.id, detailOpen, state.summary != null, compact, chinese) {
         val editor = state.editor
@@ -1124,7 +1124,7 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
             if (workspaceBusy || vm.saving.value) {
                 workspaceStatus = if (chinese) "请等待工作区选择完成。" else "Wait for workspace selection to finish."
             } else {
-                vm.save(returnToChat = guided)
+                vm.save()
             }
         },
         onSavePromptRevision = {

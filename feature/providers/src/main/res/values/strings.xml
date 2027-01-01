@@ -24,7 +24,13 @@
     <string name="ui_delete_5b875326" formatted="false">Delete</string>
     <string name="ui_delete_model_metadata_c109a272" formatted="false">Delete model metadata?</string>
     <string name="ui_delete_provider_b27fe928" formatted="false">Delete provider?</string>
-    <string name="ui_delete_s_and_its_model_metadata_53e098e3">Delete %1$s and its model metadata. Current references: %2$s models, %3$s conversation snapshots. Unreferenced ciphertext is retired and garbage-collected; Keystore entries follow the platform lifecycle.</string>
+    <string name="provider_removing">Removing the selected configuration…</string>
+    <string name="provider_remove_refresh">Check again</string>
+    <string name="provider_remove_close">Close</string>
+    <string name="provider_remove_verifying">References have not been verified yet. Deletion is unavailable until the check succeeds.</string>
+    <string name="provider_remove_counts">Models %1$d · Conversation snapshots %2$d</string>
+    <string name="provider_remove_blocked">Models or conversation snapshots still use this provider. It cannot be removed while these references remain.</string>
+    <string name="provider_remove_consequences">This removes the local provider. Unused credentials are retired and cleaned up. Android manages the Keystore entries.</string>
     <string name="ui_edit_e9740dbb" formatted="false">Edit</string>
     <string name="ui_follow_provider_3a7dba1c" formatted="false">Follow provider</string>
     <string name="ui_follow_the_provider_limit_local_run_2aa62ff2" formatted="false">Follow the provider limit; local run budgets still apply.</string>
@@ -51,7 +57,7 @@
     <string name="ui_test_connection_00a680a7" formatted="false">Test connection</string>
     <string name="ui_test_provider_connection_1033d112" formatted="false">Test provider connection?</string>
     <string name="ui_this_check_may_have_incurred_provider_f64a9cb5" formatted="false">This check may have incurred provider charges.</string>
-    <string name="ui_this_removes_the_model_from_the_05f9aab4" formatted="false">This removes the model from the provider profile. The provider is not contacted automatically.</string>
+    <string name="ui_this_removes_the_model_from_the_05f9aab4" formatted="false">This removes only the local model entry. Models used by an agent or conversation snapshot cannot be removed.</string>
     <string name="ui_verify_capabilities_after_confirmation_provid_f616849a" formatted="false">Verify capabilities after confirmation; provider charges may apply.</string>
     <string name="provider_add_model">Add model</string>
     <string name="provider_model_hint">Enter a model ID for chat, or leave it blank to save only the provider.</string>

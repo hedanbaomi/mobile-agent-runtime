@@ -50,6 +50,82 @@ class ProvidersTypedUiTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComposeTestHostActivity>()
 
+    @Test fun providerDeleteRequiresVerifiedReferencesAndNeverFollowsASelectionChange() {
+        val initial = state(ProviderProbeUiState())
+        val first = initial.providers.single().copy(modelCount = 0)
+        val second = first.copy(id = "other")
+        val current = mutableStateOf(initial.copy(
+            providers = listOf(first, second), models = emptyList(), language = "en-US",
+        ))
+        val removed = mutableListOf<String>()
+        var previews = 0
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(current.value.language) {
+                MaterialTheme {
+                    ProvidersScreen(current.value, ProvidersActions(
+                        onDelete = { removed += it },
+                        onRefreshDeletePreview = {
+                            previews++
+                            current.value = current.value.copy(deletePreviewReady = false)
+                        },
+                    ))
+                }
+            }
+        }
+        fun request() {
+            compose.onNodeWithTag("provider.overflow").performScrollTo().performClick()
+            compose.onNodeWithTag("provider.overflow.delete").performClick()
+        }
+        request()
+        compose.onNodeWithTag("provider.delete.refresh").assertIsDisplayed()
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.runOnIdle {
+            current.value = current.value.copy(deletePreviewReady = true, deleteSnapshotCount = 1)
+        }
+        compose.onNodeWithText("Conversation snapshots 1", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.onNodeWithTag("provider.delete.cancel").performClick()
+        request()
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(2, previews)
+            current.value = current.value.copy(deleteSnapshotCount = 0, deletePreviewReady = true)
+        }
+        compose.onNodeWithTag("provider.delete.confirm").assertIsDisplayed()
+        compose.runOnIdle { current.value = current.value.copy(selectedProviderId = second.id) }
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(removed.isEmpty()) }
+        request()
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.runOnIdle { current.value = current.value.copy(deletePreviewReady = true) }
+        compose.onNodeWithTag("provider.delete.confirm").performClick()
+        compose.runOnIdle { assertEquals(listOf(second.id), removed) }
+    }
+
+    @Test fun modelDeleteNamesTheModelAndClosesWhenTheSameIdChanges() {
+        val current = mutableStateOf(state(ProviderProbeUiState()))
+        val removed = mutableListOf<String>()
+        compose.setContent {
+            MaterialTheme {
+                ProvidersScreen(current.value, ProvidersActions(onDeleteModel = { removed += it }))
+            }
+        }
+        fun request() {
+            compose.onNodeWithTag("provider.model.overflow.model").performScrollTo().performClick()
+            compose.onNodeWithTag("provider.model.delete.model").performClick()
+        }
+        request()
+        compose.onNodeWithTag("provider.delete.model").assertIsDisplayed()
+        compose.runOnIdle {
+            current.value = current.value.copy(models = listOf(current.value.models.single().copy(revision = 2)))
+        }
+        compose.onNodeWithTag("provider.delete.confirm").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(removed.isEmpty()) }
+        request()
+        compose.onNodeWithTag("provider.delete.confirm").performClick()
+        compose.runOnIdle { assertEquals(listOf("model"), removed) }
+    }
+
     @Test
     fun invalidVertexPlaceholderAndPastedAuthorizationBlockSaveUntilFixed() {
         val form = mutableStateOf(ProviderDraft(

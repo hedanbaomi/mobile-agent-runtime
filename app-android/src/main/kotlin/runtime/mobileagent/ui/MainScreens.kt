@@ -759,7 +759,9 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
     )
     }
     }
-    vm.unknownRetry.value?.let { UnknownOutcomeDialog(chinese, vm::acknowledgeUnknown, vm::cancelUnknownRetry) }
+    vm.unknownRetry.value?.let { prompt ->
+        UnknownOutcomeDialog(chinese, { vm.acknowledgeUnknown(prompt) }, { vm.cancelUnknownRetry(prompt) })
+    }
     LaunchedEffect(Unit) { onEditorState(AppRoutes.CHAT, false, null) }
 }
 

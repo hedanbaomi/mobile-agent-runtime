@@ -226,7 +226,7 @@ class ChatRuntimeEventsTest {
 
     private class RecordingUi : ChatExecutionUi {
         override val state = mutableStateOf(ChatUiState())
-        override val unknownRetry = mutableStateOf<String?>(null)
+        override val unknownRetry = mutableStateOf<ChatUnknownRetry?>(null)
         override val inputRevision: Long = 0L
         override val citations: Map<String, Pair<Citation, String>> = emptyMap()
         override val imageDraft: ChatImageDraft get() = error("unused")

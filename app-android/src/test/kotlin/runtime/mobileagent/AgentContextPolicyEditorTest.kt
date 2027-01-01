@@ -95,21 +95,64 @@ class AgentContextPolicyEditorTest {
     }
 
     @Test
+    fun invalidContextNumbersIdentifyOnlyTheAffectedFieldWithoutEchoingTheDraft() {
+        val privateValue = "local text that should not be in an error"
+        val valid = AgentContextPolicyDraftUi()
+        val samples = mapOf(
+            "maxInputTokens" to valid.copy(maxInputTokens = privateValue),
+            "maxHistoryMessages" to valid.copy(maxHistoryMessages = "50001"),
+            "maxHistoryTurns" to valid.copy(maxHistoryTurns = "10001"),
+            "maxModelRoundsPerSegment" to valid.copy(maxModelRoundsPerSegment = "129"),
+            "maxModelRequestsPerRun" to valid.copy(maxModelRequestsPerRun = "1"),
+            "pythonModelRunTokens" to valid.copy(pythonModelRunTokens = "10000001"),
+            "keepRecentTurns" to valid.copy(keepRecentTurns = "0"),
+            "softLimitPercent" to valid.copy(softLimitPercent = "96"),
+            "targetPercent" to valid.copy(targetPercent = "19"),
+            "maxCompactionsPerRun" to valid.copy(maxCompactionsPerRun = "65"),
+            "maxToolCalls" to valid.copy(maxToolCalls = "1001"),
+            "maxRuntimeMs" to valid.copy(maxRuntimeSeconds = "86401"),
+        )
+        samples.forEach { (key, draft) ->
+            val error = assertThrows<IllegalArgumentException> { draft.toCanonicalJson("{}") }
+            assertEquals(key, error.message)
+        }
+        assertEquals("storedPolicy", assertThrows<IllegalArgumentException> {
+            valid.toCanonicalJson(privateValue)
+        }.message)
+        listOf("0", "2147483648").forEach { value ->
+            assertEquals("maxInputTokens", assertThrows<IllegalArgumentException> {
+                valid.copy(maxInputTokens = value).toCanonicalJson("{}")
+            }.message)
+        }
+        val upper = valid.copy(
+            maxInputTokens = Int.MAX_VALUE.toString(),
+            maxHistoryMessages = "50000", maxHistoryTurns = "10000", maxModelRoundsPerSegment = "128",
+            maxModelRequestsPerRun = "512", pythonModelRunTokens = "10000000", keepRecentTurns = "20",
+            softLimitPercent = "95", targetPercent = "94", maxCompactionsPerRun = "64",
+            maxToolCalls = "1000", maxRuntimeSeconds = "86400",
+        )
+        val policy = AgentContextPolicy.fromJson(upper.toCanonicalJson("{}"))
+        assertEquals(Int.MAX_VALUE, policy.maxInputTokens)
+        assertEquals(1000, policy.maxToolCalls)
+        assertEquals(10_000_000, policy.pythonModelRunTokens)
+    }
+
+    @Test
     fun invalidTextFailsClosedWithAFieldSpecificMessage() {
         val notANumber = assertThrows<IllegalArgumentException> {
             AgentContextPolicyDraftUi(maxHistoryMessages = "abc").toCanonicalJson("{}")
         }
-        assertTrue(notANumber.message.orEmpty().contains("最大历史消息数"))
+        assertEquals("maxHistoryMessages", notANumber.message)
 
         val outOfRange = assertThrows<IllegalArgumentException> {
             AgentContextPolicyDraftUi(softLimitPercent = "99").toCanonicalJson("{}")
         }
-        assertTrue(outOfRange.message.orEmpty().contains("软阈值百分比"))
+        assertEquals("softLimitPercent", outOfRange.message)
 
         val inverted = assertThrows<IllegalArgumentException> {
             AgentContextPolicyDraftUi(softLimitPercent = "70", targetPercent = "80").toCanonicalJson("{}")
         }
-        assertTrue(inverted.message.orEmpty().contains("目标压缩百分比"))
+        assertEquals("targetPercent", inverted.message)
 
         // No partial result is produced: the stored JSON is untouched on failure.
         val previous = """{"summaryOutputTokens":2048}"""

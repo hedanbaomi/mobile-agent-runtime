@@ -20,6 +20,19 @@
     <string name="ui_choose_a_saf_or_app_workspace_dcd4edaf" formatted="false">Choose a SAF or app workspace, then grant the common read-only or read-write tools at once. Advanced per-capability grants remain below.</string>
     <string name="ui_choose_phone_folder_b40c3e60" formatted="false">Choose phone folder</string>
     <string name="ui_compact_at_the_available_input_threshold_6040fd8f" formatted="false">Compact at the available input threshold; unknown windows use a local fallback.</string>
+    <string name="context_invalid_input">Set the input budget to a whole number from 1 to 2147483647, or leave it blank for the model window.</string>
+    <string name="context_invalid_messages">Set max history messages to a whole number from 1 to 50000.</string>
+    <string name="context_invalid_turns">Set max history turns to a whole number from 1 to 10000.</string>
+    <string name="context_invalid_rounds">Set model rounds per segment to a whole number from 2 to 128.</string>
+    <string name="context_invalid_requests">Set model requests per run to a whole number from 2 to 512.</string>
+    <string name="context_invalid_python">Enter 1 to 10000000 tokens or leave this blank to disallow Python model calls.</string>
+    <string name="context_invalid_keep">Set recent turns to a whole number from 1 to 20.</string>
+    <string name="context_invalid_soft">Set the soft limit percent to a whole number from 50 to 95.</string>
+    <string name="context_invalid_target">Set the target percent to a whole number of at least 20 and below the soft limit.</string>
+    <string name="context_invalid_compactions">Set compactions per run to a whole number from 1 to 64.</string>
+    <string name="context_invalid_tools">Set tool calls per run to a whole number from 1 to 1000.</string>
+    <string name="context_invalid_time">Set the deadline to a whole number of seconds from 1 to 86400.</string>
+    <string name="context_invalid_stored">The saved context settings are invalid. Check the original configuration before saving.</string>
     <string name="ui_context_auto_compaction_2e8cc503" formatted="false">Context &amp; auto-compaction</string>
     <string name="ui_current_snapshot_grant_bindings_64946389" formatted="false">Current snapshot grant bindings</string>
     <string name="ui_default_workspace_for_new_conversations_a2e3217d" formatted="false">Default workspace for new conversations</string>

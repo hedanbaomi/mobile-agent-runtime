@@ -859,9 +859,9 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
         }
     }
     val characterImport = vm.characterImports.state.value
-    val baseState = vm.state.value.copy(language = if (chinese) "zh-CN" else "en-US",
-        characterImport = characterImport.preview, characterImportBusy = characterImport.busy,
-        error = characterImport.error ?: vm.state.value.error)
+    val baseState = runtime.mobileagent.presentAgentEditor(
+        vm.state.value, if (chinese) "zh-CN" else "en-US", characterImport,
+    )
     val editorAgentId = baseState.editor?.id
     val authoritySnapshot = remember(editorAgentId, workspaceRevision) { integration.snapshot() }
     val workspaceLoad = remember(editorAgentId, workspaceRevision) {

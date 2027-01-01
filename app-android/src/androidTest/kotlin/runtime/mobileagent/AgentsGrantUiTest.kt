@@ -13,6 +13,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -41,6 +46,7 @@ import runtime.mobileagent.domain.WorkspaceBackendType
 import runtime.mobileagent.domain.WorkspaceScope
 import runtime.mobileagent.feature.agents.AgentEditorUi
 import runtime.mobileagent.feature.agents.AgentGrantDraftUi
+import runtime.mobileagent.feature.agents.AgentModelOptionUi
 import runtime.mobileagent.feature.agents.AgentGrantUi
 import runtime.mobileagent.feature.agents.AgentTestTags
 import runtime.mobileagent.feature.agents.AgentTrustedSkillUi
@@ -111,7 +117,7 @@ class AgentsGrantUiTest {
                 )
             }.exceptionOrNull()
 
-            assertEquals(AGENT_EDITOR_LIFETIME_CONTEXT_ERROR, failure?.message)
+            assertEquals(AgentEditorIssue.GRANT_CONTEXT, (failure as AgentInputFailure).issue)
             assertEquals(0, port.policyReads)
             assertEquals(0, port.saveCalls)
         }
@@ -171,6 +177,102 @@ class AgentsGrantUiTest {
     }
 
     @Test
+    fun readOnlyWorkspaceExplainsTheNextStepWhenLanguageChangesWithoutReplayingTheWrite() {
+        val port = RecordingGrantPort()
+        val editor = fixtureEditor().copy(
+            chatModelId = "chat",
+            modelOptions = listOf(AgentModelOptionUi("chat", "Example", "CHAT")),
+            grants = emptyList(),
+            workspaceGrantPreset = AgentWorkspaceGrantPresetUi("workspace.one", AgentWorkspaceAccessPreset.READ_WRITE),
+        )
+        var state by mutableStateOf(AgentsUiState(editor = editor, editorOpen = true))
+        var language by mutableStateOf("en-US")
+        var attempts = 0
+        composeRule.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(language) {
+                MaterialTheme {
+                    AgentsScreen(
+                        state = presentAgentEditor(state, language, CharacterCardImportState()),
+                        actions = AgentsActions(onSave = {
+                            attempts++
+                            val failure = runCatching { saveAgentWorkspaceGrantPreset(editor, "agent.one", port) }.exceptionOrNull()
+                            state = state.copy(error = (failure as AgentInputFailure).agentIssue(AgentEditorIssue.SAVE))
+                        }),
+                        renderEditorAsPage = true,
+                    )
+                }
+            }
+        }
+        val english = "This workspace is read-only. Choose read-only tools or a writable workspace."
+        val chinese = "此工作区只允许读取。请改选只读工具，或选择可写的工作区。"
+        composeRule.onNodeWithTag(AgentTestTags.SAVE).performClick()
+        composeRule.onNodeWithText(english).performScrollTo().assertIsDisplayed()
+        composeRule.runOnIdle { language = "zh-CN" }
+        composeRule.onNodeWithText(chinese).performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithText(english).assertCountEquals(0)
+        composeRule.onNodeWithTag(AgentTestTags.NAME).assertTextContains(editor.name)
+        composeRule.onAllNodesWithText(AgentEditorIssue.WORKSPACE_READ_ONLY.code).assertCountEquals(0)
+        composeRule.runOnIdle { state = state.copy(grantStoreError = AgentEditorIssue.GRANT_READ.code) }
+        composeRule.onNodeWithText("读取授权失败。请重新打开智能体，查看现有权限。").performScrollTo().assertIsDisplayed()
+        composeRule.runOnIdle { language = "en-US" }
+        composeRule.onNodeWithText("Could not load permissions. Reopen the agent to check the current grants.")
+            .performScrollTo().assertIsDisplayed()
+        assertEquals(1, attempts)
+        assertEquals(0, port.saveCalls)
+    }
+
+    @Test
+    fun hiddenContextLimitCanBeCorrectedWithoutMarkingEveryFieldOrChangingMode() {
+        val original = fixtureEditor()
+        var editor by mutableStateOf(original.copy(
+            contextPolicyDraft = original.contextPolicyDraft.copy(
+                modelAwareCompaction = true, maxHistoryMessages = "0",
+                maxHistoryTurns = "10001", maxModelRoundsPerSegment = "1",
+            ),
+        ))
+        var language by mutableStateOf("en-US")
+        composeRule.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(language) {
+                MaterialTheme {
+                    AgentsScreen(
+                        state = AgentsUiState(editor = editor, editorOpen = true, language = language),
+                        actions = AgentsActions(onEditorChange = { editor = it }),
+                        renderEditorAsPage = true,
+                    )
+                }
+            }
+        }
+        val english = "Set max history messages to a whole number from 1 to 50000."
+        composeRule.onNodeWithText(english).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag(AgentTestTags.CONTEXT_POLICY_ADVANCED).performScrollTo().performClick()
+        val field = composeRule.onNodeWithTag(AgentTestTags.CONTEXT_POLICY_HISTORY_MESSAGES)
+        field.performScrollTo().assertIsDisplayed().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        composeRule.onNodeWithTag(AgentTestTags.CONTEXT_POLICY_SOFT_LIMIT)
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
+        composeRule.runOnIdle { language = "zh-CN" }
+        val chinese = "最大历史消息数需为 1 到 50000 之间的整数。"
+        composeRule.onNodeWithText(chinese, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        field.performScrollTo().performTextReplacement("3")
+        field.performTextReplacement("30")
+        field.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
+        val turns = composeRule.onNodeWithTag(AgentTestTags.CONTEXT_POLICY_HISTORY_TURNS)
+        turns.performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        turns.performTextReplacement("9")
+        val rounds = composeRule.onNodeWithTag(AgentTestTags.CONTEXT_POLICY_ROUNDS)
+        rounds.performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        rounds.performTextReplacement("4")
+        rounds.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
+        composeRule.onAllNodesWithText(chinese, useUnmergedTree = true).assertCountEquals(0)
+        composeRule.runOnIdle {
+            assertEquals("30", editor.contextPolicyDraft.maxHistoryMessages)
+            assertEquals("9", editor.contextPolicyDraft.maxHistoryTurns)
+            assertEquals("4", editor.contextPolicyDraft.maxModelRoundsPerSegment)
+            assertTrue(editor.contextPolicyDraft.modelAwareCompaction)
+            assertEquals(original.contextPolicyDraft.pythonModelRunTokens, editor.contextPolicyDraft.pythonModelRunTokens)
+        }
+    }
+
+    @Test
     fun workspacePresetRejectsWriteAccessWhenProviderIsReadOnlyBeforeWriting() {
         val port = RecordingGrantPort()
         val editor = fixtureEditor().copy(
@@ -185,7 +287,7 @@ class AgentsGrantUiTest {
             saveAgentWorkspaceGrantPreset(editor, "agent.one", port)
         }.exceptionOrNull()
 
-        assertEquals("该工作区仅有读取权限，不能授予读写工具。", failure?.message)
+        assertEquals(AgentEditorIssue.WORKSPACE_READ_ONLY, (failure as AgentInputFailure).issue)
         assertEquals(0, port.saveCalls)
     }
 

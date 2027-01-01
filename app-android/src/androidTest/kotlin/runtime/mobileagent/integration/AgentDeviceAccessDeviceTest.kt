@@ -115,7 +115,7 @@ class AgentDeviceAccessDeviceTest {
         assertTrue(vm.stageFullDeviceFiles())
         f.consent = f.consent.copy(revision = f.consent.revision + 1)
         assertFalse(runBlocking { vm.saveAndAwait() })
-        assertTrue(vm.state.value.error.orEmpty().contains("重新确认"))
+        assertEquals(AgentEditorIssue.DEVICE_CHANGED.code, vm.state.value.error)
         assertEquals(before, f.app.container.agents.list().map { it.id }.toSet())
     }
 
@@ -142,7 +142,7 @@ class AgentDeviceAccessDeviceTest {
         assertEquals(before, f.app.container.agents.list().map { it.id }.toSet())
         assertTrue(vm.hasPendingFullDeviceFiles())
         assertNotNull(vm.pendingWorkspaceDraft())
-        assertTrue(vm.state.value.error, vm.state.value.error.orEmpty().contains("完整设备文件"))
+        assertEquals(AgentEditorIssue.DEVICE_CHANNEL.code, vm.state.value.error)
         assertTrue("Rollback must not leave defaults whose Agent was deleted",
             f.app.container.db.query("SELECT agent_id FROM agent_workspace_defaults d WHERE NOT EXISTS (SELECT 1 FROM agent_profiles a WHERE a.id=d.agent_id)").isEmpty())
         // The next process initialization runs this validation before any UI.

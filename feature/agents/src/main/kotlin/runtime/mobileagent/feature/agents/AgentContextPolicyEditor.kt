@@ -45,16 +45,16 @@ data class AgentContextPolicyDraftUi(
      *
      * Only the ten editable keys are replaced; any other key already present in
      * [rawJson] is preserved. Non-integer or out-of-range input throws an
-     * [IllegalArgumentException] with a field-specific message instead of silently
+     * [IllegalArgumentException] identifying the invalid setting instead of silently
      * falling back to a default. The merged result is always re-validated through
      * the shared [AgentContextPolicy.fromJson] contract.
      */
     fun toCanonicalJson(rawJson: String): String {
         val parsed = runCatching { Json.parseToJsonElement(rawJson) }.getOrNull()
         val base = when (parsed) {
-            null -> throw IllegalArgumentException("上下文设置不是有效 JSON。")
+            null -> throw ContextInputFailure(ContextSetting.STORED)
             is JsonObject -> parsed.toMutableMap()
-            else -> throw IllegalArgumentException("上下文设置必须是 JSON 对象。")
+            else -> throw ContextInputFailure(ContextSetting.STORED)
         }
 
         base["autoCompact"] = JsonPrimitive(autoCompact)
@@ -63,26 +63,26 @@ data class AgentContextPolicyDraftUi(
         if (inputTokens.isEmpty()) {
             base.remove("maxInputTokens")
         } else {
-            base["maxInputTokens"] = JsonPrimitive(intText("输入预算", inputTokens))
+            base["maxInputTokens"] = JsonPrimitive(intText(ContextSetting.INPUT, inputTokens))
         }
-        base["maxHistoryMessages"] = JsonPrimitive(intText("最大历史消息数", maxHistoryMessages))
-        base["maxHistoryTurns"] = JsonPrimitive(intText("最大历史轮数", maxHistoryTurns))
-        base["maxModelRoundsPerSegment"] = JsonPrimitive(intText("每段模型轮上限", maxModelRoundsPerSegment))
-        base["maxModelRequestsPerRun"] = JsonPrimitive(intText("每次运行模型请求上限", maxModelRequestsPerRun))
+        base["maxHistoryMessages"] = JsonPrimitive(intText(ContextSetting.MESSAGES, maxHistoryMessages))
+        base["maxHistoryTurns"] = JsonPrimitive(intText(ContextSetting.TURNS, maxHistoryTurns))
+        base["maxModelRoundsPerSegment"] = JsonPrimitive(intText(ContextSetting.ROUNDS, maxModelRoundsPerSegment))
+        base["maxModelRequestsPerRun"] = JsonPrimitive(intText(ContextSetting.REQUESTS, maxModelRequestsPerRun))
         val modelTokens = pythonModelRunTokens.trim()
         if (modelTokens.isEmpty()) {
             // Absent key = this Run is not authorized to spend on model.invoke.
             base.remove("pythonModelRunTokens")
         } else {
-            base["pythonModelRunTokens"] = JsonPrimitive(intText("Python 模型调用上限", modelTokens))
+            base["pythonModelRunTokens"] = JsonPrimitive(intText(ContextSetting.PYTHON, modelTokens))
         }
-        base["keepRecentTurns"] = JsonPrimitive(intText("保留最近轮数", keepRecentTurns))
-        base["softLimitPercent"] = JsonPrimitive(intText("软阈值百分比", softLimitPercent))
-        base["targetPercent"] = JsonPrimitive(intText("目标压缩百分比", targetPercent))
-        base["maxCompactionsPerRun"] = JsonPrimitive(intText("每次运行压缩次数上限", maxCompactionsPerRun))
-        base["maxToolCalls"] = JsonPrimitive(intText("每次运行工具调用上限", maxToolCalls))
-        val seconds = intText("运行准入时限", maxRuntimeSeconds)
-        require(seconds in 1..86_400) { "运行准入时限必须在 1 到 86400 秒之间。" }
+        base["keepRecentTurns"] = JsonPrimitive(intText(ContextSetting.KEEP, keepRecentTurns))
+        base["softLimitPercent"] = JsonPrimitive(intText(ContextSetting.SOFT, softLimitPercent))
+        base["targetPercent"] = JsonPrimitive(intText(ContextSetting.TARGET, targetPercent))
+        base["maxCompactionsPerRun"] = JsonPrimitive(intText(ContextSetting.COMPACTIONS, maxCompactionsPerRun))
+        base["maxToolCalls"] = JsonPrimitive(intText(ContextSetting.TOOLS, maxToolCalls))
+        val seconds = intText(ContextSetting.TIME, maxRuntimeSeconds)
+        if (seconds !in 1..86_400) throw ContextInputFailure(ContextSetting.TIME)
         // Keep a pre-existing subsecond deadline exact when this field is unchanged.
         val originalMs = (base["maxRuntimeMs"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
         val millis = originalMs?.takeIf { it > 0 && (it.toLong() + 999) / 1000 == seconds.toLong() }
@@ -93,7 +93,9 @@ data class AgentContextPolicyDraftUi(
         try {
             AgentContextPolicy.fromJson(merged)
         } catch (error: IllegalArgumentException) {
-            throw IllegalArgumentException(localizedContextPolicyError(error.message))
+            // Shared policy failures begin with the canonical property name.
+            val key = error.message?.substringBefore(' ')
+            throw ContextInputFailure(ContextSetting.entries.firstOrNull { it.key == key } ?: ContextSetting.STORED)
         }
         return merged
     }
@@ -157,44 +159,38 @@ data class AgentContextPolicyDraftUi(
     }
 }
 
-private val contextPolicyFieldLabels = linkedMapOf(
-    "autoCompact" to "自动压缩开关",
-    "modelAwareCompaction" to "按模型窗口压缩",
-    "maxToolCalls" to "每次运行工具调用上限",
-    "maxRuntimeMs" to "运行准入时限",
-    "maxInputTokens" to "输入预算",
-    "maxHistoryMessages" to "最大历史消息数",
-    "maxHistoryTurns" to "最大历史轮数",
-    "keepRecentTurns" to "保留最近轮数",
-    "softLimitPercent" to "软阈值百分比",
-    "targetPercent" to "目标压缩百分比",
-    "maxModelRoundsPerSegment" to "每段模型轮上限",
-    "maxModelRequestsPerRun" to "每次运行模型请求上限",
-    "pythonModelRunTokens" to "Python 模型调用费用上限",
-    "maxCompactionsPerRun" to "每次运行压缩次数上限",
-    "summaryOutputTokens" to "摘要输出上限",
-    "summaryMaxUnits" to "摘要最大单位",
-    "reservedOutputTokens" to "预留输出",
-    "knowledgeTokenBudget" to "知识预算",
-    "imageBudget" to "图片预算",
-)
+internal enum class ContextSetting(val key: String, val hint: Int) {
+    INPUT("maxInputTokens", R.string.context_invalid_input),
+    MESSAGES("maxHistoryMessages", R.string.context_invalid_messages),
+    TURNS("maxHistoryTurns", R.string.context_invalid_turns),
+    ROUNDS("maxModelRoundsPerSegment", R.string.context_invalid_rounds),
+    REQUESTS("maxModelRequestsPerRun", R.string.context_invalid_requests),
+    PYTHON("pythonModelRunTokens", R.string.context_invalid_python),
+    KEEP("keepRecentTurns", R.string.context_invalid_keep),
+    SOFT("softLimitPercent", R.string.context_invalid_soft),
+    TARGET("targetPercent", R.string.context_invalid_target),
+    COMPACTIONS("maxCompactionsPerRun", R.string.context_invalid_compactions),
+    TOOLS("maxToolCalls", R.string.context_invalid_tools),
+    TIME("maxRuntimeMs", R.string.context_invalid_time),
+    STORED("storedPolicy", R.string.context_invalid_stored);
 
-/** Maps the shared policy API's English field error to a field-specific Chinese message. */
-fun localizedContextPolicyError(message: String?): String {
-    val text = message.orEmpty()
-    if (text.contains("below the soft limit")) return "目标压缩百分比必须低于软阈值百分比。"
-    if (text.contains("leave space after the output reservation")) return "该模型的输出预留超过了上下文窗口。"
-    val label = contextPolicyFieldLabels.entries
-        .firstOrNull { (field, _) -> text.startsWith(field) }
-        ?.value
-    return if (label != null) "$label 超出允许范围。" else "上下文设置无效。"
+    val manualOnly get() = this == MESSAGES || this == TURNS || this == ROUNDS
 }
 
-private fun intText(label: String, raw: String): Int {
+internal class ContextInputFailure(val field: ContextSetting) : IllegalArgumentException(field.key)
+
+internal fun AgentContextPolicyDraftUi.invalidSetting(raw: String): ContextSetting? = try {
+    toCanonicalJson(raw)
+    null
+} catch (failure: ContextInputFailure) {
+    failure.field
+}
+
+private fun intText(field: ContextSetting, raw: String): Int {
     val text = raw.trim()
     val value = text.toLongOrNull()
     if (text.isEmpty() || text.any { it !in '0'..'9' } || value == null || value > Int.MAX_VALUE) {
-        throw IllegalArgumentException("$label 必须是整数。")
+        throw ContextInputFailure(field)
     }
     return value.toInt()
 }

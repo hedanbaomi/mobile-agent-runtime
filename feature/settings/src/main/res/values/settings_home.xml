@@ -1,0 +1,45 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="sett_find">Search settings</string>
+    <string name="sett_find_clear">Clear</string>
+    <string name="sett_find_empty">No matches. Try model, backup or notifications.</string>
+    <string name="sett_setup">Set up chat</string>
+    <string name="sett_models">Model providers</string>
+    <string name="sett_models_hint">Add an API key and choose a model.</string>
+    <string name="sett_agents">Agents</string>
+    <string name="sett_agents_hint">Choose a model and tools for your Agent.</string>
+    <string name="sett_more">More settings</string>
+    <string name="sett_channel_hint">Connect Shizuku, wired ADB or Root.</string>
+    <string name="sett_screen_hint">Screen reading, tapping, long press and scrolling.</string>
+    <string name="sett_web_hint">Set a separate API key for web searches.</string>
+    <string name="sett_prompt_hint">Set shared instructions for all Agents.</string>
+    <string name="sett_privacy_hint">Usage statistics, request inspection and logs.</string>
+    <string name="sett_backup_hint">Import, export or restore archived chats.</string>
+    <string name="sett_archive_hint">View or restore a conversation.</string>
+    <string name="sett_features_hint">Knowledge, skills, news and MCP.</string>
+    <string name="sett_about_hint">Check for updates, version and licenses.</string>
+    <string name="find_models">provider model token endpoint base url OpenAI Gemini Google DeepSeek 密钥 模型 服务商 providers models keys API key 谷歌 接口 端口 AI Studio Vertex Express compatible Responses chat completions API密钥</string>
+    <string name="find_agents">agent assistant tools permissions 智能体 agents assistants 助手</string>
+    <string name="find_channel">phone control access permissions command shell pairing USB danger channels ADB Shizuku 手机控制 控制通道 配对 危险模式</string>
+    <string name="find_screen">phone accessibility observation screen control tap swipe screenshot 手机控制 无障碍 读屏 屏幕 辅助操作 控制手机 模拟鼠标 鼠标点击 点击 长按 滚动 滑动 点按 文字输入 mouse click long press scroll device act</string>
+    <string name="find_web">search Brave Tavily Exa DeepSeek search key 联网搜索 密钥 web keys 搜索密钥 API密钥</string>
+    <string name="find_prompt">system instructions default prompt 提示词 prompts 系统提示词</string>
+    <string name="find_privacy">telemetry analytics logging debug zip crash statistics privacy 日志 diagnostics logs 隐私 诊断</string>
+    <string name="find_backup">backup data import export migrate restore zip 备份 backups 恢复 导入 导出</string>
+    <string name="find_archive">archive history past conversations chats 归档 archived 历史 聊天记录</string>
+    <string name="find_features">knowledge base skills news announcements tools plugins</string>
+    <string name="find_about">updates version build source license open source GitHub</string>
+    <string name="sett_knowledge_hint">Import documents and manage what agents can look up.</string>
+    <string name="sett_skills_hint">Install skills and review their permissions.</string>
+    <string name="sett_news_hint">Read updates and notices.</string>
+    <string name="sett_mcp_hint">Check whether external tool servers are available.</string>
+    <string name="find_knowledge">knowledge base library files document PDF 知识库 资料 文档 documents</string>
+    <string name="find_skills">skill plugin extension 技能 插件 skills plugins extensions</string>
+    <string name="find_news">news announcements notices 公告</string>
+    <string name="find_mcp">MCP external tools server 工具服务</string>
+    <string name="find_language">appearance language locale system English Chinese 中文 语言 简体中文 英文 跟随系统 languages</string>
+    <string name="find_theme">appearance theme dark light system night mode 66ccff color 主题 颜色 深色 浅色 夜间 跟随系统 themes</string>
+    <string name="find_notifications">task notification notifications alerts push 通知 提醒 推送</string>
+    <string name="sett_phone_optional">Phone control (optional)</string>
+</resources>

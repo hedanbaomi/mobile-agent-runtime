@@ -115,8 +115,9 @@ data class AgentCardUi(
     val id: String,
     val name: String,
     val revision: Int,
-    val modelLabel: String = "",
-    val status: String = "",
+    val modelLabel: String?,
+    val knowledgeBaseCount: Int,
+    val activeSkillCount: Int,
     val mode: runtime.mobileagent.domain.AgentMode = runtime.mobileagent.domain.AgentMode.NORMAL,
 )
 
@@ -142,7 +143,7 @@ data class AgentResourceBindingUi(
     val name: String,
     val type: String,
     val enabled: Boolean,
-    val permissionSummary: String = "",
+    val hint: AgentBindingHint? = null,
     /** Whether this resource can be added or removed from the Agent in the editor. */
     val selectable: Boolean = true,
     /** Whether an association is currently active; paused existing Skill associations may persist. */
@@ -155,9 +156,7 @@ data class AgentResourceBindingUi(
         return copy(
             enabled = selected,
             selectable = available || selected,
-            permissionSummary = if (!selected && type == "skill" && !available) {
-                "未关联；技能可用后才能绑定"
-            } else permissionSummary,
+            hint = if (!selected && type == "skill" && !available) AgentBindingHint.UNLINKED else hint,
         )
     }
 }
@@ -254,6 +253,8 @@ data class AgentWorkspaceAccessUi(
     val status: String = "",
 )
 
+enum class CharacterCardRead { READY, LOADING, FAILED }
+
 data class AgentEditorUi(
     val id: String? = null,
     val name: String = "",
@@ -280,7 +281,6 @@ data class AgentEditorUi(
      */
     val skipRootReadConfirmations: Boolean = false,
     val webSearchEnabled: Boolean = false,
-    val snapshotLabel: String = "",
     val revision: Int = 0,
     val workspaces: List<AgentWorkspaceUi> = emptyList(),
     val grants: List<AgentGrantUi> = emptyList(),
@@ -295,11 +295,15 @@ data class AgentEditorUi(
     val workspaceGrantPreset: AgentWorkspaceGrantPresetUi? = null,
     val workspaceAccess: AgentWorkspaceAccessUi = AgentWorkspaceAccessUi(),
     val characterCard: runtime.mobileagent.domain.ImportedCharacterCard? = null,
-    val characterCardLoading: Boolean = false,
+    val characterCardRead: CharacterCardRead = CharacterCardRead.READY,
+    /** In-memory owner of this edit, including repeated edits of the same Agent. */
+    val editSession: Long = 0L,
     /** Unsaved import data; discarded with the editor and never written to SavedStateHandle. */
     val pendingCharacterWorldBook: runtime.mobileagent.domain.worldbook.WorldBookDocument? = null,
     val mode: runtime.mobileagent.domain.AgentMode = runtime.mobileagent.domain.AgentMode.NORMAL,
-)
+) {
+    val characterCardLoading: Boolean get() = characterCardRead == CharacterCardRead.LOADING
+}
 
 data class AgentsUiState(
     val agents: List<AgentCardUi> = emptyList(),
@@ -315,7 +319,7 @@ data class AgentsUiState(
     /** True while an asynchronous workspace selection belongs to the open editor. */
     val workspaceSelectionBusy: Boolean = false,
     val error: String? = null,
-    val status: String = "",
+    val status: AgentNotice? = null,
     /** False only when the VM could not resolve its injected grant port. */
     val grantStoreAvailable: Boolean = true,
     val grantStoreError: String? = null,
@@ -334,7 +338,7 @@ data class AgentsActions(
     val onSave: () -> Unit = {},
     val onSavePromptRevision: () -> Unit = {},
     val onRestorePrompt: (String) -> Unit = {},
-    val onToggleResource: (String, Boolean) -> Unit = { _, _ -> },
+    val onToggleResource: (AgentResourceBindingUi, Boolean) -> Unit = { _, _ -> },
     val onSnapshot: () -> Unit = {},
     /** Workspace selection is owned by the host WorkspaceAccess broker. */
     val onSetDefaultWorkspace: (String?) -> Unit = {},
@@ -347,6 +351,7 @@ data class AgentsActions(
     val onCharacterImportChange: (CharacterCardImportUi) -> Unit = {},
     val onConfirmCharacterImport: () -> Unit = {},
     val onCancelCharacterImport: () -> Unit = {},
+    val onRetryCharacterCard: () -> Unit = {},
 )
 
 @Composable
@@ -366,6 +371,7 @@ fun AgentsScreen(
             actions = actions,
             zh = zh,
             error = state.error,
+            restoredPrompt = state.status == AgentNotice.PROMPT_RESTORED,
             grantStoreAvailable = state.grantStoreAvailable,
             grantStoreError = state.grantStoreError,
             workspaceSelectionBusy = state.workspaceSelectionBusy,
@@ -399,6 +405,7 @@ fun AgentsScreen(
             actions = actions,
             zh = state.language.equals("zh-CN", true),
             error = state.error,
+            restoredPrompt = state.status == AgentNotice.PROMPT_RESTORED,
             grantStoreAvailable = state.grantStoreAvailable,
             grantStoreError = state.grantStoreError,
             workspaceSelectionBusy = state.workspaceSelectionBusy,
@@ -431,13 +438,13 @@ private fun AgentListPane(state: AgentsUiState, actions: AgentsActions, modifier
             label = { Text(stringResource(R.string.ui_filter_agents_3b62b75b)) },
             modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag(AgentTestTags.QUERY),
         )
-        if (state.status.isNotBlank()) {
+        state.status?.takeUnless { it == AgentNotice.PROMPT_RESTORED }?.let { notice ->
             Card(
                 Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             ) {
                 Text(
-                    state.status,
+                    stringResource(notice.label),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(12.dp),
@@ -498,8 +505,14 @@ private fun AgentCard(agent: AgentCardUi, selected: Boolean, onClick: () -> Unit
                 AgentCardModeBadge(agent.id, agent.mode)
                 Text("r${agent.revision}", style = MaterialTheme.typography.labelSmall)
             }
-            if (agent.modelLabel.isNotBlank()) Text(agent.modelLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-            if (agent.status.isNotBlank()) Text(agent.status, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+            Text(
+                agent.modelLabel ?: stringResource(R.string.agent_model_missing),
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp),
+            )
+            Text(
+                stringResource(R.string.agent_resource_counts, agent.knowledgeBaseCount, agent.activeSkillCount),
+                style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }
@@ -521,10 +534,11 @@ private fun AgentSummary(state: AgentsUiState, actions: AgentsActions) {
             Button(onClick = { actions.onOpenEditor(state.selectedAgentId) }) { Text(stringResource(R.string.ui_edit_e9740dbb)) }
         }
         AgentSummaryModeSection(editor)
-        if (editor.snapshotLabel.isNotBlank()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer), modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                Text(editor.snapshotLabel, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-            }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        ) {
+            Text(stringResource(R.string.agent_snapshot_scope), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
         }
         Text(stringResource(R.string.ui_model_roles_fc5da317), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
         ModelRoleRow(if (zh) "对话" else "Chat", editor.chatModelId, editor, actions, zh)
@@ -559,7 +573,7 @@ private fun AgentSummary(state: AgentsUiState, actions: AgentsActions) {
         if (editor.resourceBindings.isEmpty()) Text(stringResource(R.string.ui_no_knowledge_bases_or_skills_are_5b267557), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         editor.resourceBindings.forEach { binding ->
             Text(
-                "${binding.name} · ${binding.type}${if (binding.active) "" else if (zh) "（未启用）" else " (disabled)"}${if (binding.permissionSummary.isBlank()) "" else " · ${binding.permissionSummary}"}",
+                "${binding.name} · ${binding.description(includeState = true)}",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 4.dp),
             )
@@ -750,10 +764,12 @@ private fun AgentEditorDialog(
     actions: AgentsActions,
     zh: Boolean,
     error: String?,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
 ) {
+    val form = rememberAgentFormSubmission(editor, error, actions.onSave)
     AlertDialog(
         onDismissRequest = actions.onCloseEditor,
         title = { Text(agentEditorTitle(editor, zh)) },
@@ -762,17 +778,18 @@ private fun AgentEditorDialog(
                 editor = editor,
                 actions = actions,
                 zh = zh,
-                error = error,
+                form = form,
+                restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
-                modifier = Modifier.verticalScroll(rememberScrollState()).testTag(AgentTestTags.EDITOR),
+                modifier = Modifier.verticalScroll(form.scroll).testTag(AgentTestTags.EDITOR),
             )
         },
         confirmButton = {
             Button(
-                onClick = actions.onSave,
-                enabled = !workspaceSelectionBusy && !editor.characterCardLoading,
+                onClick = form.submit,
+                enabled = !workspaceSelectionBusy && editor.characterCardRead == CharacterCardRead.READY,
                 modifier = Modifier.testTag(AgentTestTags.SAVE),
             ) {
                 Text(stringResource(R.string.ui_save_ec8e6d58))
@@ -792,22 +809,25 @@ private fun AgentEditorPage(
     actions: AgentsActions,
     zh: Boolean,
     error: String?,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
     modifier: Modifier,
 ) {
+    val form = rememberAgentFormSubmission(editor, error, actions.onSave)
     Surface(modifier.fillMaxSize().testTag("agents.editor.page")) {
         Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             AgentEditorFields(
                 editor = editor,
                 actions = actions,
                 zh = zh,
-                error = error,
+                form = form,
+                restoredPrompt = restoredPrompt,
                 grantStoreAvailable = grantStoreAvailable,
                 grantStoreError = grantStoreError,
                 workspaceSelectionBusy = workspaceSelectionBusy,
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).testTag(AgentTestTags.EDITOR),
+                modifier = Modifier.weight(1f).verticalScroll(form.scroll).testTag(AgentTestTags.EDITOR),
             )
             Row(
                 Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -817,8 +837,8 @@ private fun AgentEditorPage(
                     Text(stringResource(R.string.ui_cancel_998b9c48))
                 }
                 Button(
-                    onClick = actions.onSave,
-                    enabled = !workspaceSelectionBusy && !editor.characterCardLoading,
+                    onClick = form.submit,
+                    enabled = !workspaceSelectionBusy && editor.characterCardRead == CharacterCardRead.READY,
                     modifier = Modifier.testTag(AgentTestTags.SAVE),
                 ) {
                     Text(stringResource(R.string.ui_save_ec8e6d58))
@@ -840,19 +860,26 @@ private fun AgentEditorFields(
     editor: AgentEditorUi,
     actions: AgentsActions,
     zh: Boolean,
-    error: String?,
+    form: AgentFormSubmission,
+    restoredPrompt: Boolean,
     grantStoreAvailable: Boolean,
     grantStoreError: String?,
     workspaceSelectionBusy: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val error = form.feedback
     Column(
         modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (editor.id == null) {
-            val hasModel = editor.modelOptions.any { it.isChatOption() }
+        form.Feedback()
+        if (editor.characterCardRead == CharacterCardRead.FAILED) {
+            TextButton(onClick = actions.onRetryCharacterCard, modifier = Modifier.testTag("agents.card.retry")) {
+                Text(stringResource(R.string.agent_card_retry))
+            }
+        }
+        if (editor.id == null && error == null) {
+            val hasModel = editor.modelOptions.any(AgentModelSlot.CHAT::accepts)
             Text(
                 stringResource(if (hasModel) R.string.agent_setup_basics else R.string.agent_setup_no_models),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -866,7 +893,9 @@ private fun AgentEditorFields(
             label = { Text(stringResource(R.string.ui_name_dd4dc4c5)) },
             modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.NAME),
         )
-        RoleDropdown(if (zh) "对话" else "Chat", editor.chatModelId, editor.modelOptions, "CHAT", zh) { actions.onEditorChange(editor.copy(chatModelId = it)) }
+        AgentModelPicker(AgentModelSlot.CHAT, editor.chatModelId, editor.modelOptions) {
+            actions.onEditorChange(editor.copy(chatModelId = it))
+        }
         AgentEditorModeSection(editor, actions)
         OutlinedTextField(
             editor.prompt,
@@ -875,6 +904,9 @@ private fun AgentEditorFields(
             minLines = 3,
             modifier = Modifier.fillMaxWidth().testTag(AgentTestTags.PROMPT),
         )
+        if (restoredPrompt) {
+            Text(stringResource(AgentNotice.PROMPT_RESTORED.label), style = MaterialTheme.typography.bodySmall)
+        }
         var showPromptHistory by androidx.compose.runtime.saveable.rememberSaveable(editor.id) { mutableStateOf(false) }
         CharacterCardEditorFields(editor, actions, zh)
         if (editor.promptRevisions.isNotEmpty()) {
@@ -897,9 +929,13 @@ private fun AgentEditorFields(
             Text(stringResource(if (moreModels) R.string.agent_less_models else R.string.agent_more_models))
         }
         if (moreModels) {
-            RoleDropdown(if (zh) "视觉（可选）" else "Vision (optional)", editor.visionModelId, editor.modelOptions, "VISION", zh) { actions.onEditorChange(editor.copy(visionModelId = it)) }
-            if (editor.modelOptions.any { it.role.equals("RERANKER", true) }) {
-                RoleDropdown(if (zh) "重排" else "Reranker", editor.rerankerModelId, editor.modelOptions, "RERANKER", zh) { actions.onEditorChange(editor.copy(rerankerModelId = it)) }
+            AgentModelPicker(AgentModelSlot.VISION, editor.visionModelId, editor.modelOptions) {
+                actions.onEditorChange(editor.copy(visionModelId = it))
+            }
+            if (editor.rerankerModelId != null || editor.modelOptions.any(AgentModelSlot.RERANKER::accepts)) {
+                AgentModelPicker(AgentModelSlot.RERANKER, editor.rerankerModelId, editor.modelOptions) {
+                    actions.onEditorChange(editor.copy(rerankerModelId = it))
+                }
             }
             Text(stringResource(R.string.ui_parameters_af94b2b3), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
             val parameterNames = (editor.parameterSchema + editor.parameters.keys).distinct()
@@ -962,18 +998,18 @@ private fun AgentEditorFields(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = binding.active,
-                        onCheckedChange = { actions.onToggleResource(binding.id, it) },
+                        onCheckedChange = { actions.onToggleResource(binding, it) },
                         enabled = binding.selectable && binding.available,
-                        modifier = Modifier.testTag("agents.resource.checkbox.${binding.id}"),
+                        modifier = Modifier.testTag("agents.resource.checkbox.${binding.type}.${binding.id}"),
                     )
                     Column(Modifier.weight(1f)) {
                         Text(binding.name)
-                        Text("${binding.type} · ${binding.permissionSummary}", style = MaterialTheme.typography.labelSmall)
+                        Text(binding.description(), style = MaterialTheme.typography.labelSmall)
                     }
                     if (binding.type == "skill" && binding.enabled && !binding.available) {
                         TextButton(
-                            onClick = { actions.onToggleResource(binding.id, false) },
-                            modifier = Modifier.testTag("agents.resource.unbind.${binding.id}"),
+                            onClick = { actions.onToggleResource(binding, false) },
+                            modifier = Modifier.testTag("agents.resource.unbind.${binding.type}.${binding.id}"),
                         ) { Text(stringResource(R.string.ui_unlink_7882f235)) }
                     }
                 }
@@ -1680,9 +1716,6 @@ private fun SkillBindingDropdown(
     }
 }
 
-// A primary binding must satisfy AgentRepository.requireBindings, even for multimodal endpoints.
-private fun AgentModelOptionUi.isChatOption() = role.equals("CHAT", true)
-
 @Composable
 private fun retrievalLabel(mode: String) = when (mode) {
     "explicit" -> stringResource(R.string.agent_retrieval_explicit)
@@ -1710,42 +1743,6 @@ private fun RetrievalModePicker(editor: AgentEditorUi, actions: AgentsActions) {
                     },
                     modifier = Modifier.testTag("agents.editor.retrieval.$mode"),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoleDropdown(
-    label: String,
-    selectedId: String?,
-    options: List<AgentModelOptionUi>,
-    role: String,
-    zh: Boolean,
-    onSelect: (String?) -> Unit,
-) {
-    var expanded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    val matching = when (role.uppercase()) {
-        "CHAT" -> options.filter { it.isChatOption() }
-        "VISION" -> options.filter { it.role.equals("VISION", true) || "image" in it.capabilities }
-        "RERANKER" -> options.filter { it.role.equals("RERANKER", true) }
-        else -> emptyList()
-    }
-    val selected = options.firstOrNull { it.id == selectedId }
-    Column {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().testTag("agents.model.${role.lowercase()}")) {
-            Text("$label: ${selected?.label ?: if (zh) "未配置" else "Not configured"}", modifier = Modifier.fillMaxWidth())
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            if (matching.isEmpty()) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.ui_no_s_models_available_2ccc24d2, (role))) }, onClick = { expanded = false }, enabled = false)
-            } else {
-                matching.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label) },
-                        onClick = { expanded = false; onSelect(option.id) },
-                    )
-                }
             }
         }
     }

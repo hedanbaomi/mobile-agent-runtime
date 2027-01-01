@@ -8,6 +8,10 @@ from verify_i18n import HOST_FILES, check, literals, state
 CHAT_HOST_FILE = 'app-android/src/main/kotlin/runtime/mobileagent/ChatExecutionController.kt'
 
 class I18nGateTest(unittest.TestCase):
+    def test_agent_binding_messages_are_localized_in_the_feature(self):
+        for name in ('AgentSkillOptions.kt', 'WorldBookAgentBindings.kt'):
+            self.assertIn(f'app-android/src/main/kotlin/runtime/mobileagent/{name}', HOST_FILES)
+
     def test_ratcheted_host_fields_cover_the_migrated_chat_files(self):
         for name in ('ChatViewModel.kt', 'ChatExecutionController.kt', 'ChatRunFailure.kt',
                      'ChatRuntimeEvents.kt', 'ChatRunInterruption.kt', 'ChatDisplayNotice.kt',

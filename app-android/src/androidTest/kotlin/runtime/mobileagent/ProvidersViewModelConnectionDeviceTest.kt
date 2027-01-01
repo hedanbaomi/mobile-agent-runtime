@@ -239,6 +239,38 @@ class ProvidersViewModelConnectionDeviceTest {
     }
 
     @Test
+    fun partialToolRateLimitKeepsStreamAndConnectionSuccess() {
+        val harness = harness(
+            onTest = { ProviderConnectionResult.Success(latencyMs = 9, charged = true) },
+            onProbe = {
+                CapabilityReport(
+                    modelId = it.modelId,
+                    supportsStream = true,
+                    supportsTools = false,
+                    supportsImages = false,
+                    source = "scripted-limited",
+                    probedAt = "2026-09-02T00:00:00Z",
+                    charged = true,
+                    status = CapabilityProbeStatus.PARTIAL,
+                    checks = listOf(
+                        CapabilityCheckResult(CapabilityCheck.STREAM, CapabilityCheckStatus.VERIFIED, 200),
+                        CapabilityCheckResult(CapabilityCheck.TOOLS, CapabilityCheckStatus.FAILED, 429),
+                    ),
+                )
+            },
+        )
+        harness.vm.testConnection(harness.modelId, approved = true)
+        waitUntil(harness.vm) { harness.vm.probeState.value.connection?.success == true }
+        harness.vm.probe(harness.modelId, approved = true)
+        waitUntil(harness.vm) { harness.vm.probeState.value.phase == ProbePhase.PARTIAL }
+        val result = harness.vm.probeState.value
+        assertTrue(result.connection!!.success)
+        assertTrue(result.charged)
+        assertEquals(CapabilityCheckStatus.VERIFIED, result.checks.first().status)
+        assertEquals(ProviderConnectionErrorCode.RATE_LIMITED, result.error)
+    }
+
+    @Test
     fun capabilityPartialDoesNotRewriteConnectionSuccess() {
         val harness = harness(
             onTest = { ProviderConnectionResult.Success(latencyMs = 9, charged = true) },

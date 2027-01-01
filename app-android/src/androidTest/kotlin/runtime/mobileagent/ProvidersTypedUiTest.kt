@@ -532,6 +532,34 @@ class ProvidersTypedUiTest {
     }
 
     @Test
+    fun partialRateLimitShowsQuotaAdviceWithoutSuggestingModelChanges() {
+        val probe = ProviderProbeUiState(
+            phase = ProbePhase.PARTIAL, operation = ProbeOperation.CAPABILITY,
+            providerId = "provider", modelId = "model",
+            connection = ConnectionCheckUi(success = true, latencyMs = 12),
+            error = runtime.mobileagent.provider.ProviderConnectionErrorCode.RATE_LIMITED,
+            checks = listOf(
+                ProbeCheckUi(CapabilityCheck.STREAM, CapabilityCheckStatus.VERIFIED, 200),
+                ProbeCheckUi(CapabilityCheck.TOOLS, CapabilityCheckStatus.FAILED, 429),
+            ),
+            charged = true,
+        )
+        val locale = mutableStateOf("zh-CN")
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources(locale.value) {
+                MaterialTheme { ProvidersScreen(state(probe).copy(language = locale.value), ProvidersActions()) }
+            }
+        }
+        compose.onNodeWithText("请求频率限制", substring = true).assertExists()
+        compose.onNodeWithText("关闭相应选项", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("provider.check.edit").assertDoesNotExist()
+        compose.runOnIdle { locale.value = "en-US" }
+        compose.onNodeWithText("remaining quota", substring = true).assertExists()
+        compose.onNodeWithText("turn off unneeded", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("provider.check.edit").assertDoesNotExist()
+    }
+
+    @Test
     fun providerActionsFitNarrowScreenAndLongModelIdDoesNotOverflow() {
         compose.setContent {
             MaterialTheme {

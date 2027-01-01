@@ -4,10 +4,17 @@
 package runtime.mobileagent.diagnostics
 
 import java.io.File
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import runtime.mobileagent.feature.providers.ProbeCheckUi
+import runtime.mobileagent.feature.providers.ProbePhase
+import runtime.mobileagent.provider.CapabilityCheck
+import runtime.mobileagent.provider.CapabilityCheckStatus
+import runtime.mobileagent.provider.ProviderConnectionErrorCode
 
 /**
  * R2 QA P2: a terminal run used to log only `state`/`reasonCode`, so a stream
@@ -87,6 +94,26 @@ class RunStateFailureCodeTest {
         val line = runStateLine(root)
         assertTrue("\"failureCode\":\"TIMEOUT\"" in line, line)
         assertTrue("\"reasonCode\":\"WATCHDOG_TIMEOUT\"" in line, line)
+    }
+
+    @Test
+    fun partialChecksOnlyUseActionableFailuresForGuidance() {
+        fun partial(status: CapabilityCheckStatus, http: Int?, feature: CapabilityCheck = CapabilityCheck.TOOLS) =
+            runtime.mobileagent.probeFailureCode(
+                listOf(
+                    ProbeCheckUi(CapabilityCheck.STREAM, CapabilityCheckStatus.VERIFIED, 200),
+                    ProbeCheckUi(feature, status, http),
+                ),
+                ProbePhase.PARTIAL,
+            )
+        assertNull(partial(CapabilityCheckStatus.UNKNOWN, 404, CapabilityCheck.IMAGE))
+        assertNull(partial(CapabilityCheckStatus.UNSUPPORTED, 404, CapabilityCheck.METADATA))
+        assertNull(partial(CapabilityCheckStatus.UNSUPPORTED, 404))
+        assertNull(partial(CapabilityCheckStatus.UNKNOWN, null))
+        assertNull(partial(CapabilityCheckStatus.UNKNOWN, 200))
+        assertEquals(ProviderConnectionErrorCode.AUTH_FAILED, partial(CapabilityCheckStatus.FAILED, 401))
+        assertEquals(ProviderConnectionErrorCode.RATE_LIMITED, partial(CapabilityCheckStatus.FAILED, 429))
+        assertNull(partial(CapabilityCheckStatus.UNKNOWN, 503))
     }
 
     @Test

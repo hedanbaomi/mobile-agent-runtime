@@ -1,0 +1,13 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_connection_cost">按当前配置发送一次最小请求，可能收费。</string>
+    <string name="provider_choose_model">选择要测试的模型</string>
+    <string name="provider_confirm_again">请核对最新的服务商和模型设置，再重新确认。</string>
+    <string name="provider_configuration">配置 %1$d</string>
+    <string name="provider_text_check">文本回复</string>
+    <string name="provider_check_no_features">无</string>
+    <string name="provider_configured_features">已配置能力：%1$s</string>
+    <string name="provider_possible_checks">可能探测：%1$s</string>
+    <string name="provider_check_limits">下方显示已保存的输出设置，本次检查的输出上限可能更低。</string>
+</resources>

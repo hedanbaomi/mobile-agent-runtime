@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -64,12 +65,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import runtime.mobileagent.domain.ApiFormat
+import runtime.mobileagent.domain.ModelEndpoint
 import runtime.mobileagent.domain.ModelRole
 import runtime.mobileagent.domain.isGoogleNative
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -113,6 +117,7 @@ data class ProviderModelUi(
     val contextWindowRecorded: Boolean = false,
     val contextWindowSource: ContextLimitSource = ContextLimitSource.USER_DECLARED,
     val revision: Int = 0,
+    val endpoint: ModelEndpoint? = null,
 )
 
 /** What the context window column says: no fabricated, no silently stale number. */
@@ -238,14 +243,7 @@ fun providerBudgetError(
 ): String? {
     // Shared semantics with ProvidersViewModel: the same domain decision decides
     // whether the editor may save.
-    val error = validateBudgetSelection(
-        manualContext = parsePositiveProviderBudget(contextLimit),
-        manualOutput = parsePositiveProviderBudget(outputLimit),
-        contextMode = parseContextLimitMode(contextLimitMode),
-        outputMode = parseOutputLimitMode(outputLimitMode),
-        declaredWindow = parsePositiveProviderBudget(contextWindowValue),
-        declaredWindowRawFilled = contextWindowValue.isNotBlank(),
-    )
+    val error = budgetIssue(contextLimit, outputLimit, outputLimitMode, contextLimitMode, contextWindowValue)
     return when (error) {
         null -> null
         BudgetValidationError.MANUAL_CONTEXT_REQUIRED ->
@@ -258,6 +256,22 @@ fun providerBudgetError(
             if (zh) "输出预算不能超过已知的上下文窗口。" else "Output budget cannot exceed the known context window."
     }
 }
+
+private fun budgetIssue(
+    contextLimit: String,
+    outputLimit: String,
+    outputLimitMode: String,
+    contextLimitMode: String,
+    contextWindowValue: String,
+): BudgetValidationError? = validateBudgetSelection(
+    manualContext = parsePositiveProviderBudget(contextLimit),
+    manualOutput = parsePositiveProviderBudget(outputLimit),
+    contextMode = parseContextLimitMode(contextLimitMode),
+    outputMode = parseOutputLimitMode(outputLimitMode),
+    declaredWindow = parsePositiveProviderBudget(contextWindowValue),
+    declaredWindowRawFilled = contextWindowValue.isNotBlank(),
+)
+
 fun parseContextLimitMode(raw: String): ContextLimitMode =
     runCatching { ContextLimitMode.valueOf(raw.trim().uppercase()) }.getOrDefault(ContextLimitMode.MANUAL)
 
@@ -397,10 +411,10 @@ data class ProvidersActions(
     val onRefreshDeletePreview: () -> Unit = {},
     val onEditModel: (String?) -> Unit = {},
     val onDeleteModel: (String) -> Unit = {},
-    val onProbe: () -> Unit = {},
+    val onProbe: (String) -> Unit = {},
     val onCloseProbe: () -> Unit = {},
     val onOpenMcpSettings: () -> Unit = {},
-    val onTestConnection: () -> Unit = {},
+    val onTestConnection: (String) -> Unit = {},
 )
 
 @Composable
@@ -422,8 +436,11 @@ fun ProvidersScreen(
     }
     var deleteProviderId by remember { mutableStateOf<String?>(null) }
     var deleteModelId by remember { mutableStateOf<String?>(null) }
-    var probeRequested by remember { mutableStateOf(false) }
-    var connectionRequested by remember { mutableStateOf(false) }
+    val destination = state.providers.singleOrNull { it.id == state.selectedProviderId }
+    var requested by remember(destination?.id, destination?.baseUrl, destination?.apiFormat) {
+        mutableStateOf<ProbeOperation?>(null)
+    }
+    val connectionRequested = requested == ProbeOperation.CONNECTION
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
         val wide = maxWidth >= 720.dp
         if (wide) {
@@ -435,8 +452,8 @@ fun ProvidersScreen(
                         actions,
                         onRequestDeleteProvider = { actions.onRefreshDeletePreview(); deleteProviderId = it },
                         onRequestDeleteModel = { deleteModelId = it },
-                        onRequestConnection = { connectionRequested = true },
-                        onRequestProbe = { probeRequested = true },
+                        onRequestConnection = { requested = ProbeOperation.CONNECTION },
+                        onRequestProbe = { requested = ProbeOperation.CAPABILITY },
                         zh = zh,
                     )
                 }
@@ -449,8 +466,8 @@ fun ProvidersScreen(
                     actions,
                     onRequestDeleteProvider = { actions.onRefreshDeletePreview(); deleteProviderId = it },
                     onRequestDeleteModel = { deleteModelId = it },
-                    onRequestConnection = { connectionRequested = true },
-                    onRequestProbe = { probeRequested = true },
+                    onRequestConnection = { requested = ProbeOperation.CONNECTION },
+                    onRequestProbe = { requested = ProbeOperation.CAPABILITY },
                     zh = zh,
                 )
             }
@@ -459,36 +476,9 @@ fun ProvidersScreen(
     if (state.editorOpen) ProviderEditorDialog(state, actions, zh)
     if (state.probe.phase != ProbePhase.IDLE) ProbeDialog(state.probe, actions.onCloseProbe, zh)
     if (connectionRequested) {
-        ProviderAlertDialog(
-            onDismissRequest = { connectionRequested = false },
-            title = { Text(stringResource(R.string.ui_test_provider_connection_1033d112)) },
-            text = {
-                Text(
-                    if (zh) {
-                        "按当前配置发送一次最小请求，可能收费。"
-                    } else {
-                        "Send one minimal request using this configuration. Provider charges may apply."
-                    },
-                )
-            },
-            confirmButton = {
-                Button(onClick = { connectionRequested = false; actions.onTestConnection() }) {
-                    Text(stringResource(R.string.ui_test_connection_00a680a7))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { connectionRequested = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) }
-            },
-        )
-    }
-    if (probeRequested) {
-        ProviderAlertDialog(
-            onDismissRequest = { probeRequested = false },
-            title = { Text(stringResource(R.string.ui_run_provider_probe_0d20bf18)) },
-            text = { Text(stringResource(R.string.ui_connection_streaming_tools_and_images_may_5e7ca12d)) },
-            confirmButton = { Button(onClick = { probeRequested = false; actions.onProbe() }) { Text(stringResource(R.string.ui_run_probe_505e98f3)) } },
-            dismissButton = { TextButton(onClick = { probeRequested = false }) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
-        )
+        ProviderCheckDialog(ProbeOperation.CONNECTION, state, actions) { requested = null }
+    } else if (requested == ProbeOperation.CAPABILITY) {
+        ProviderCheckDialog(ProbeOperation.CAPABILITY, state, actions) { requested = null }
     }
     deleteProviderId?.let { id ->
         ProviderRemovalDialog(state, actions, id, modelId = null) { deleteProviderId = null }
@@ -718,18 +708,27 @@ private fun ProviderDetail(
     }
     Text(stringResource(R.string.ui_models_and_capabilities_1b9330b3), style = MaterialTheme.typography.titleMedium)
     if (state.models.isEmpty()) Text(stringResource(R.string.ui_no_model_metadata_is_available_62aa07af), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+    val numbers = rememberConfigurationNumbers(state.models)
     state.models.forEach { model ->
         var modelMenuOpen by remember(provider, model) { mutableStateOf(false) }
         Card(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("provider.model.${model.id}")) {
             Column(Modifier.padding(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        model.modelId,
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            model.modelId,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        numbers[model.id]?.let { number ->
+                            Text(
+                                stringResource(R.string.provider_configuration, number),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.testTag("provider.model.${model.id}.configuration"),
+                            )
+                        }
+                    }
                     Box {
                         IconButton(
                             onClick = { modelMenuOpen = true },
@@ -957,7 +956,8 @@ private fun ProviderEditorFields(
             onValueChange = { actions.onDraftChange(draft.copy(modelId = it)) },
             label = { Text(stringResource(R.string.ui_model_id_263d1656)) },
             singleLine = true,
-            keyboardOptions = noCorrectionAscii,
+            keyboardOptions = noCorrectionAscii.copy(imeAction = ImeAction.Done),
+            keyboardActions = finishProviderEntry(),
             modifier = Modifier.fillMaxWidth().testTag("provider.modelId"),
         )
         validation.modelError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
@@ -982,7 +982,7 @@ private fun ProviderEditorFields(
                 Text(stringResource(if (showAdvanced) R.string.provider_hide_advanced else R.string.provider_show_advanced))
             }
             if (showAdvanced) {
-                ProviderModelLimits(state, actions, zh, budgetError, noCorrectionText, noCorrectionAscii)
+                ProviderModelLimits(state, actions, zh, budgetError, noCorrectionText)
             }
         }
     }
@@ -1018,7 +1018,7 @@ private fun ProviderRolePicker(draft: ProviderDraft, actions: ProvidersActions) 
 }
 
 @Composable
-private fun roleLabel(role: ModelRole) = stringResource(
+internal fun roleLabel(role: ModelRole) = stringResource(
     when (role) {
         ModelRole.CHAT -> R.string.provider_role_chat
         ModelRole.VISION -> R.string.provider_role_vision
@@ -1035,9 +1035,11 @@ private fun ProviderModelLimits(
     zh: Boolean,
     budgetError: String?,
     noCorrectionText: KeyboardOptions,
-    noCorrectionAscii: KeyboardOptions,
 ) {
     val draft = state.draft
+    val problem = if (budgetError == null) null else budgetIssue(
+        draft.contextLimit, draft.outputLimit, draft.outputLimitMode, draft.contextLimitMode, draft.contextWindowValue,
+    )
     OutlinedTextField(draft.parametersJson, { actions.onDraftChange(draft.copy(parametersJson = it)) }, label = { Text(stringResource(R.string.ui_parameters_json_055688f2)) }, keyboardOptions = noCorrectionText, minLines = 2, modifier = Modifier.fillMaxWidth())
     Text(stringResource(R.string.ui_context_window_4753e4c3), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.contextLimit.title"))
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1056,9 +1058,19 @@ private fun ProviderModelLimits(
     }
     Text(effectiveContextWindowSource(draft, zh, state.models.firstOrNull { it.id == draft.modelProfileId }), style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("provider.contextLimit.effectiveSource"))
     if (parseContextLimitMode(draft.contextLimitMode) == ContextLimitMode.AUTO) {
-        OutlinedTextField(draft.contextWindowValue, { actions.onDraftChange(draft.copy(contextWindowValue = it)) }, label = { Text(stringResource(R.string.ui_declared_window_optional_overrides_catalog_3d6373f6)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.contextWindowValue"))
+        ProviderBudgetField(
+            value = draft.contextWindowValue,
+            label = R.string.ui_declared_window_optional_overrides_catalog_3d6373f6,
+            tag = "provider.contextWindowValue",
+            error = budgetError.takeIf { problem == BudgetValidationError.DECLARED_WINDOW_INVALID },
+        ) { actions.onDraftChange(draft.copy(contextWindowValue = it)) }
     } else {
-        OutlinedTextField(draft.contextLimit, { actions.onDraftChange(draft.copy(contextLimit = it)) }, label = { Text(stringResource(R.string.ui_context_window_manual_02e8213a)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && parsePositiveProviderBudget(draft.contextLimit) == null)
+        ProviderBudgetField(
+            value = draft.contextLimit,
+            label = R.string.ui_context_window_manual_02e8213a,
+            tag = "provider.contextLimit",
+            error = budgetError.takeIf { problem == BudgetValidationError.MANUAL_CONTEXT_REQUIRED },
+        ) { actions.onDraftChange(draft.copy(contextLimit = it)) }
     }
     Text(stringResource(R.string.ui_maximum_output_388d082c), style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("provider.outputLimit.title"))
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1081,9 +1093,48 @@ private fun ProviderModelLimits(
         modifier = Modifier.testTag("provider.outputLimit.effectiveSource"),
     )
     if (parseOutputLimitMode(draft.outputLimitMode) == OutputLimitMode.MANUAL) {
-        OutlinedTextField(draft.outputLimit, { actions.onDraftChange(draft.copy(outputLimit = it)) }, label = { Text(stringResource(R.string.ui_output_budget_963a4487)) }, keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth(), isError = budgetError != null && (parsePositiveProviderBudget(draft.outputLimit) == null || (parsePositiveProviderBudget(draft.contextLimit)?.let { context -> parsePositiveProviderBudget(draft.outputLimit)?.let { output -> output > context } } == true)))
+        ProviderBudgetField(
+            value = draft.outputLimit,
+            label = R.string.ui_output_budget_963a4487,
+            tag = "provider.outputLimit",
+            error = budgetError.takeIf {
+                problem == BudgetValidationError.MANUAL_OUTPUT_REQUIRED || problem == BudgetValidationError.OUTPUT_EXCEEDS_WINDOW
+            },
+        ) { actions.onDraftChange(draft.copy(outputLimit = it)) }
     }
     Text(stringResource(R.string.ui_follow_the_provider_limit_local_run_2aa62ff2), style = MaterialTheme.typography.labelSmall)
+}
+
+/** Finishing one entry never submits the form, tests a model or starts a paid request. */
+@Composable
+private fun finishProviderEntry(): KeyboardActions {
+    val focus = LocalFocusManager.current
+    return KeyboardActions(onDone = { focus.clearFocus() })
+}
+
+@Composable
+private fun ProviderBudgetField(
+    value: String,
+    label: Int,
+    tag: String,
+    error: String?,
+    onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(stringResource(label)) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { message -> { Text(message) } },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = finishProviderEntry(),
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+    )
 }
 
 @Composable
@@ -1154,6 +1205,9 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
+                if (probe.error == ProviderConnectionErrorCode.CONFIG_INVALID) {
+                    Text(stringResource(R.string.provider_confirm_again), modifier = Modifier.padding(top = 8.dp))
+                }
                 if (probe.charged && probe.phase != ProbePhase.RUNNING) {
                     Text(
                         stringResource(R.string.ui_this_check_may_have_incurred_provider_f64a9cb5),
@@ -1183,7 +1237,7 @@ private fun probePhaseLabel(phase: ProbePhase, zh: Boolean): String = when (phas
     ProbePhase.FAILURE -> if (zh) "检查失败" else "Check failed"
 }
 
-private fun capabilityLabel(capability: CapabilityCheck, zh: Boolean): String = when (capability) {
+internal fun capabilityLabel(capability: CapabilityCheck, zh: Boolean): String = when (capability) {
     CapabilityCheck.METADATA -> if (zh) "模型信息" else "Metadata"
     CapabilityCheck.STREAM -> if (zh) "流式输出" else "Streaming"
     CapabilityCheck.TOOLS -> if (zh) "工具调用" else "Tools"
@@ -1199,7 +1253,7 @@ private fun capabilityStatusLabel(status: CapabilityCheckStatus, zh: Boolean): S
     CapabilityCheckStatus.UNKNOWN -> if (zh) "未确认" else "Inconclusive"
 }
 
-private fun connectionErrorLabel(error: ProviderConnectionErrorCode?, zh: Boolean): String = when (error) {
+fun connectionErrorLabel(error: ProviderConnectionErrorCode?, zh: Boolean): String = when (error) {
     ProviderConnectionErrorCode.NETWORK_UNREACHABLE -> if (zh) "网络不可达" else "Network unreachable"
     ProviderConnectionErrorCode.TLS_FAILURE -> if (zh) "TLS 安全连接失败" else "TLS failure"
     ProviderConnectionErrorCode.TIMEOUT -> if (zh) "请求超时" else "Timeout"

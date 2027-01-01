@@ -12,13 +12,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
@@ -65,9 +74,11 @@ class SetupSimplicityTest {
         compose.onNodeWithTag("provider.testConnection").assertIsNotEnabled()
         compose.onNodeWithTag("provider.capabilityProbe").assertIsNotEnabled()
         compose.onNodeWithTag("provider.addModel").performScrollTo().performClick()
-        compose.onNodeWithTag("provider.modelId").performScrollTo().performTextReplacement("chat-model")
-        compose.onNodeWithTag("provider.role").performScrollTo().performClick()
-        compose.onNodeWithTag("provider.role.VISION").performClick()
+        enterAndFinish("provider.modelId", "chat-model")
+        tapProviderControl("provider.role")
+        val vision = compose.onNodeWithTag("provider.role.VISION")
+        compose.waitUntil(5_000) { vision.isDisplayed() }
+        vision.assertIsDisplayed().performClick()
         // The popup exits in its own window. A tap on the underlying editor before
         // that transition ends can dismiss the menu without hitting Advanced.
         compose.waitUntil(5_000) {
@@ -75,9 +86,9 @@ class SetupSimplicityTest {
                 compose.onAllNodesWithTag("provider.role.VISION").fetchSemanticsNodes().isEmpty()
         }
         compose.onNodeWithTag("provider.contextLimit.title").assertDoesNotExist()
-        compose.onNodeWithTag("provider.advanced").performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithTag("provider.contextWindowValue").performScrollTo().performTextReplacement("16000")
-        compose.onNodeWithTag("provider.advanced").performScrollTo().assertIsDisplayed().performClick()
+        tapProviderControl("provider.advanced")
+        enterAndFinish("provider.contextWindowValue", "16000")
+        tapProviderControl("provider.advanced")
         compose.onNodeWithTag("provider.contextWindowValue").assertDoesNotExist()
         compose.runOnIdle {
             assertEquals("p", state.draft.id)
@@ -86,6 +97,77 @@ class SetupSimplicityTest {
             assertEquals("16000", state.draft.contextWindowValue)
             assertEquals(0, calls)
         }
+    }
+
+    @Test fun outputWarningFollowsTheVisibleContextSourceAndDoneDoesNotSubmit() {
+        val provider = ProviderCardUi("p", "Example", "https://example.invalid", "OPENAI_COMPATIBLE")
+        var state by mutableStateOf(ProvidersUiState(
+            providers = listOf(provider), selectedProviderId = provider.id, editorOpen = true,
+            draft = UiDraft(
+                id = provider.id, name = provider.name, baseUrl = provider.baseUrl, modelId = "text",
+                contextLimit = "32768", contextWindowValue = "4096", outputLimitMode = "MANUAL", outputLimit = "8192",
+            ),
+        ))
+        var calls = 0
+        compose.setContent {
+            MaterialTheme {
+                ProvidersScreen(
+                    state = state,
+                    actions = ProvidersActions(
+                        onDraftChange = { state = state.copy(draft = it) },
+                        onSave = { calls++ }, onProbe = { calls++ }, onTestConnection = { calls++ },
+                    ),
+                    renderEditorAsPage = true,
+                )
+            }
+        }
+        val output = compose.onNodeWithTag("provider.outputLimit")
+        val warning = SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)
+        val valid = SemanticsMatcher.keyNotDefined(SemanticsProperties.Error)
+        // The hidden manual value (32768) must not hide a violation of the declared window (4096).
+        // Match the original editable field by value, independently of any newly added test tag.
+        compose.onNode(hasSetTextAction() and hasText("8192")).performScrollTo().assertIsDisplayed().assert(warning)
+        compose.onNodeWithTag("provider.contextWindowValue").assert(valid)
+        compose.onNodeWithTag("provider.save").assertIsNotEnabled()
+        enterAndFinish("provider.outputLimit", "2048")
+        output.assert(valid)
+        tapProviderControl("provider.contextLimitMode.manual")
+        enterAndFinish("provider.contextLimit", "1024")
+        output.performScrollTo().assert(warning)
+        enterAndFinish("provider.outputLimit", "1024")
+        output.assert(valid)
+        compose.runOnIdle {
+            assertEquals("1024", state.draft.contextLimit)
+            assertEquals("1024", state.draft.outputLimit)
+            assertEquals("4096", state.draft.contextWindowValue)
+            assertEquals(0, calls)
+        }
+    }
+
+    private fun enterAndFinish(tag: String, value: String) {
+        val field = compose.onNodeWithTag(tag)
+        field.performScrollTo().performClick().performTextReplacement(value)
+        field.performImeAction()
+        field.assertIsNotFocused().assertTextContains(value)
+    }
+
+    private fun tapProviderControl(tag: String) {
+        // IME insets can change after Compose has settled. Restore visibility if
+        // the control was moved out of view, then issue exactly one click.
+        val control = compose.onNodeWithTag(tag).performScrollTo()
+        var bounds = control.fetchSemanticsNode().boundsInWindow
+        var stable = android.os.SystemClock.uptimeMillis()
+        compose.waitUntil(5_000) {
+            if (!control.isDisplayed()) control.performScrollTo()
+            val next = control.fetchSemanticsNode().boundsInWindow
+            val now = android.os.SystemClock.uptimeMillis()
+            if (next != bounds || next.isEmpty) {
+                bounds = next
+                stable = now
+            }
+            !next.isEmpty && now - stable >= 250
+        }
+        control.assertIsDisplayed().performClick()
     }
 
     @Test fun smallAgentEditorKeepsExplicitSelectionsAcrossLanguageAndAdvancedControls() {

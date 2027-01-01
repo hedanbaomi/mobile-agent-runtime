@@ -55,7 +55,7 @@ Debug 和 Review 使用本地调试签名。若与原应用签名不同，Androi
 | OpenAI-compatible | `POST /chat/completions` | OpenAI 及兼容 Chat Completions 协议的服务商与反代网关 |
 | OpenAI Responses | `POST /responses` | 支持 Responses 协议、对应输入格式与事件流的服务端 |
 | Google AI Studio | 原生 `generateContent` / `streamGenerateContent` | Google AI Studio 官方接口，默认地址 `https://generativelanguage.googleapis.com/v1beta` |
-| Google Vertex AI Express | 原生 `generateContent` / `streamGenerateContent` | Google Cloud Vertex Express API Key 模式，需将默认地址中的 `PROJECT_ID` 替换为实际项目 ID |
+| Google Vertex AI Express | 原生 `generateContent` / `streamGenerateContent` | [Google Cloud Express 模式](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/express-mode/api-reference)的默认地址为 `https://aiplatform.googleapis.com/v1/publishers/google`，无需填写项目 ID |
 
 填写 OpenAI 兼容或 Responses 地址时，输入服务商给出的 API 基础前缀（如 `https://api.example.com/v1` 或 `https://api.deepseek.com`），应用会自动拼接 `/chat/completions`、`/responses` 或 `/embeddings`，不会强行插入 `/v1`。接入 One API 或 New API、LiteLLM、CLIProxyAPI 等自建反代时，支持自定义端口与路径前缀，也可连接局域网 HTTP 地址。Google AI Studio 与 Vertex Express 走原生 Gemini 协议，直接填写 `gemini-...` 或 `google/gemini-...` 等模型名称即可，支持原生图文输入、工具调用与思考签名续轮。
 
@@ -150,7 +150,7 @@ Debug 和 Review 使用本地调试签名。若与原应用签名不同，Androi
 
 | 常见现象 | 排查方向 |
 | --- | --- |
-| 连接测试失败（401 / 404 / 超时） | 检查 Base URL 前缀、API 格式、模型 ID 与凭据；使用 Vertex Express 时确认已将 `PROJECT_ID` 替换为实际项目 ID；连接局域网反代时填写电脑局域网 IP 而非 `127.0.0.1` |
+| 连接测试失败（401 / 404 / 超时） | 检查 Base URL 前缀、API 格式、模型 ID 与凭据；按密钥来源选择 AI Studio 或 Vertex Express，后者的默认地址不含 `projects` 和 `locations`；连接局域网反代时填写电脑局域网 IP 而非 `127.0.0.1` |
 | 能正常文字聊天，但发图或工具调用失败 | 在服务商页面对该模型运行**能力探测**，确认上游渠道与模型本身支持多模态输入或原生 Function Calling |
 | 提示输入预算不足或上下文溢出 | 通过**请求检查器**查看历史消息、知识库片段、世界书条目与附图占用，适当缩减单次绑定资源或调小预留输出预算 |
 | 知识库导入后搜不到内容 | 查看导入批次是否已进入**就绪**状态、含图批次是否停留在等待视觉确认，以及当前会话所用的 Agent 快照是否已绑定该知识库 |

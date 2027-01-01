@@ -997,8 +997,11 @@ class OpenAiResponsesAdapter(
                 val status = response.status.value
                 val raw = readBounded(response.bodyAsChannel())
                 if (status !in 200..299) {
+                    val reason = connectionFailureForHttp(status, raw).code
                     OpenAiFeatureProbeResult(
-                        summary = probeHttpSummary(status, raw),
+                        summary = probeHttpSummary(status, reason),
+                        // The initial text POST fills the metadata slot without querying a directory.
+                        error = if (require == ProbeRequirement.TEXT) reason else probeHttpError(status),
                         supported = false,
                         charged = true,
                         httpStatus = status,
@@ -1116,11 +1119,11 @@ class OpenAiResponsesAdapter(
         else -> CapabilityCheckStatus.FAILED
     }
 
-    private fun probeHttpSummary(status: Int, raw: String): String = when {
+    private fun probeHttpSummary(status: Int, reason: ProviderConnectionErrorCode): String = when {
         status == 401 || status == 403 -> "auth-failed"
         status == 408 -> "timeout"
         status == 429 -> "rate-limited"
-        status in 400..499 -> when (classifyOpenAiClientError(status, raw)) {
+        status in 400..499 -> when (reason) {
             ProviderConnectionErrorCode.MODEL_NOT_FOUND -> "model-not-found"
             ProviderConnectionErrorCode.ENDPOINT_UNSUPPORTED -> "endpoint-unsupported"
             ProviderConnectionErrorCode.FEATURE_UNSUPPORTED -> "feature-unsupported"

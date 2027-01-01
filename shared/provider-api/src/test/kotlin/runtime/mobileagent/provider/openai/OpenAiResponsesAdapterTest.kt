@@ -502,6 +502,7 @@ class OpenAiResponsesAdapterTest {
         }
         val endpoint = OpenAiResponsesAdapter(HttpClient(endpointEngine), "https://example.invalid/v1")
             .probe(profile(), "token".toCharArray(), ProbeConsent.GRANTED)
+        assertEquals(ProviderConnectionErrorCode.ENDPOINT_UNSUPPORTED, endpoint.error)
         assertTrue(endpoint.source.contains("metadata=endpoint-unsupported"))
         assertEquals(CapabilityCheckStatus.UNSUPPORTED, endpoint.checks.single { it.capability == CapabilityCheck.METADATA }.status)
 
@@ -514,6 +515,13 @@ class OpenAiResponsesAdapterTest {
         }
         val model = OpenAiResponsesAdapter(HttpClient(modelEngine), "https://example.invalid/v1")
             .probe(profile(), "token".toCharArray(), ProbeConsent.GRANTED)
+        val request = modelEngine.requestHistory.single()
+        assertEquals("POST", request.method.value)
+        assertEquals("/v1/responses", request.url.encodedPath)
+        assertEquals(runtime.mobileagent.provider.CapabilityProbeStatus.FAILED, model.status)
+        assertEquals(ProviderConnectionErrorCode.MODEL_NOT_FOUND, model.error)
+        assertEquals(404, model.checks.single { it.capability == CapabilityCheck.METADATA }.httpStatus)
+        assertTrue(model.checks.filter { it.capability != CapabilityCheck.METADATA }.all { it.status == CapabilityCheckStatus.NOT_RUN })
         assertTrue(model.source.contains("metadata=model-not-found"))
 
         val networkEngine = MockEngine { throw java.io.IOException("offline") }

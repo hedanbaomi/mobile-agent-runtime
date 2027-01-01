@@ -24,7 +24,6 @@ import runtime.mobileagent.domain.LocalePreference
 import runtime.mobileagent.domain.Authority
 import runtime.mobileagent.domain.DangerousMode
 import runtime.mobileagent.domain.isRootAuthority
-import runtime.mobileagent.domain.SecretStatus
 import runtime.mobileagent.domain.WebSearchProvider
 import runtime.mobileagent.domain.ThemePreference
 import runtime.mobileagent.feature.settings.SettingsDiagnosticsFeedback
@@ -38,7 +37,7 @@ import runtime.mobileagent.data.SettingsRepository
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Locale
-import java.util.UUID
+import runtime.mobileagent.feature.settings.SearchSaveFeedback
 
 internal fun safeExportFailureDetail(failure: Exception): String = when (failure) {
     is AppException -> SecretRedactor.redact(failure.error.userMessage)
@@ -85,7 +84,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     /** Compose observes consent changes instead of waiting for another settings recomposition. */
     val statsEnabled = mutableStateOf(app.container.announcements.statsEnabled())
     val diagnosticsStatus = mutableStateOf(SettingsDiagnosticsFeedback.NONE)
-    val webSearchStatus = mutableStateOf("")
+    private val searchSave = mutableStateOf(SearchSaveFeedback.NONE)
+    private val searchWriteBusy get() = searchSave.value.busy
     val error = mutableStateOf<String?>(null)
     private val authorityActions = SettingsAuthorityActions(
         scope = viewModelScope,
@@ -119,9 +119,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val diagnosticsLimitBytes: Long = 0L,
         val licenseText: String = "",
         val mcpConfigured: Boolean = false,
-        val webSearchConfigured: Boolean = false,
-        val webSearchEnabled: Boolean = false,
-        val webSearchProviderId: String = "brave",
+        val search: SearchSettingsSnapshot = SearchSettingsSnapshot(),
         val globalRootPrompt: String = "",
         /** Root channels whose durable epoch still requires an explicit foreground recovery. */
         val degradedRootChannels: List<String> = emptyList(),
@@ -133,7 +131,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     /** Unread announcement count for the settings entry; loaded with [refreshRuntimeFacts]. */
     val noticeCount = mutableStateOf(0)
-    internal val editDrafts = runtime.mobileagent.feature.settings.SettingsEditDrafts()
+    internal val editDrafts = runtime.mobileagent.feature.settings.SettingsEditDrafts {
+        if (!searchWriteBusy) searchSave.value = SearchSaveFeedback.NONE
+    }
 
     private var runtimeFactsJob: Job? = null
     private var runtimeFactsRevision = 0L
@@ -154,6 +154,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val facts = withContext(Dispatchers.IO) { loadRuntimeFacts() }
                 if (revision != runtimeFactsRevision) return@launch
+                searchSave.value = searchSave.value.forSnapshot(runtimeFacts.value.search, facts.search)
                 runtimeFacts.value = facts
                 val notices = withContext(Dispatchers.IO) {
                     app.container.announcements.records().count { it.state.readAt == null }
@@ -175,9 +176,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     /** Always called on [Dispatchers.IO]. */
     private fun loadRuntimeFacts(): SettingsRuntimeFacts {
         val diagnostics = app.diagnostics.status()
-        val searchRef = app.container.settings.webSearchSecretRef()
-        val searchConfigured = searchRef != null &&
-            app.container.secrets.inventory().status(searchRef) == SecretStatus.ACTIVE
         return SettingsRuntimeFacts(
             diagnosticsEnabled = diagnostics.enabled,
             diagnosticsLogLevel = app.diagnostics.logLevel.wireName,
@@ -185,9 +183,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             diagnosticsLimitBytes = diagnostics.totalLimitBytes,
             licenseText = runCatching { license }.getOrDefault(""),
             mcpConfigured = McpConfigStore.read(app.container).value != null,
-            webSearchConfigured = searchConfigured,
-            webSearchEnabled = searchConfigured && app.container.settings.webSearchEnabled(),
-            webSearchProviderId = app.container.settings.webSearchProvider()?.id.orEmpty(),
+            search = app.container.searchSettingsSnapshot(),
             globalRootPrompt = app.container.settings.effectiveGlobalRootPrompt(),
             // Durable Root recovery facts are read off the main thread with the other I/O facts.
             degradedRootChannels = degradedRootChannels(),
@@ -247,10 +243,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         globalRootPromptUnlocked = preferences.value.globalRootPromptUnlocked,
         globalRootPromptRevision = preferences.value.globalRootPromptRevision,
         globalRootPromptUpdatedAt = preferences.value.globalRootPromptUpdatedAt,
-        webSearchConfigured = facts.webSearchConfigured,
-        webSearchEnabled = facts.webSearchEnabled,
-        webSearchProviderId = facts.webSearchProviderId,
-        webSearchState = webSearchStatus.value,
+        webSearchConfigured = facts.search.configured,
+        webSearchEnabled = facts.search.enabled,
+        webSearchProviderId = facts.search.providerId,
+        searchSaveFeedback = searchSave.value,
+        searchReady = facts.search.revision != null,
         appPrivateExecutionActive = authority.appPrivateAvailable,
         selectedAuthority = authority.selectedAuthority.name,
         shizukuAuthority = authority.shizuku.toUiState().copy(selected = authority.selectedAuthority == Authority.SHIZUKU),
@@ -594,82 +591,93 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
     }
 
-    private fun searchProviderForAction(expectedId: String): WebSearchProvider? {
-        val provider = WebSearchProvider.fromId(expectedId)
-        if (provider == null || app.container.settings.webSearchProvider() != provider) {
-            error.value = "搜索服务商已变化，请确认当前服务后重试。"
-            refreshRuntimeFacts()
-            return null
-        }
-        return provider
-    }
-
     fun saveWebSearch(providerId: String, apiKey: String) {
-        val provider = searchProviderForAction(providerId) ?: return
-        val normalized = apiKey.trim()
-        if (normalized.isEmpty() || normalized.length > 4096 || normalized.any { it.code !in 33..126 }) {
-            error.value = "请输入有效的 ${provider.displayName} API Key。"
+        if (searchWriteBusy) return
+        val target = runtimeFacts.value.search.targetFor(providerId)
+        error.value = null
+        if (target == null) {
+            searchSave.value = SearchSaveFeedback.CHANGED
+            refreshRuntimeFacts()
             return
         }
-        val oldRef = app.container.settings.webSearchSecretRef(provider)
-        val newRef = "search:${provider.id}:${UUID.randomUUID()}"
-        try {
-            app.container.secrets.put(newRef, normalized.toCharArray())
-            app.container.settings.setWebSearch(newRef, enabled = true, provider = provider)
-            oldRef?.takeIf { it != newRef }?.let { old ->
-                runCatching { app.container.secrets.inventory().retireIfUnreferenced(old) }
-            }
-            editDrafts.clearSearchKey()
-            webSearchStatus.value = "${provider.displayName} 已保存并启用。"
-            error.value = null
-        } catch (_: Exception) {
-            runCatching { app.container.secrets.inventory().retireIfUnreferenced(newRef) }
-            webSearchStatus.value = "联网搜索配置未保存。"
-            error.value = "无法安全保存联网搜索凭据。"
+        val (provider, revision) = target
+        val normalized = apiKey.trim()
+        if (!normalized.validSearchKey()) {
+            searchSave.value = SearchSaveFeedback.INVALID
+            return
         }
-        refreshRuntimeFacts()
+        if (!editDrafts.beginWrite()) return
+        searchSave.value = SearchSaveFeedback.SAVING
+        viewModelScope.launch {
+            try {
+                val result = saveSearchKey(app.container, provider, revision, normalized)
+                if (result == SearchSaveFeedback.SAVED) editDrafts.clearSearchKey()
+                searchSave.value = result.forCompletion(providerId, revision, runtimeFacts.value.search)
+                if (searchSave.value == SearchSaveFeedback.SAVED) {
+                    runtimeFacts.value = runtimeFacts.value.copy(
+                        search = SearchSettingsSnapshot(provider.id, revision + 1, configured = true, enabled = true),
+                    )
+                }
+                refreshRuntimeFacts()
+            } finally {
+                editDrafts.endWrite()
+            }
+        }
     }
 
     fun selectWebSearchProvider(value: String) {
+        if (searchWriteBusy) return
+        searchSave.value = SearchSaveFeedback.NONE
         val provider = WebSearchProvider.fromId(value) ?: return
+        error.value = null
         runCatching { app.container.settings.selectWebSearchProvider(provider) }
             .onSuccess {
                 // Change the label immediately; async facts never retain the previous key controls.
                 runtimeFacts.value = runtimeFacts.value.copy(
-                    webSearchProviderId = provider.id, webSearchConfigured = false, webSearchEnabled = false,
+                    search = SearchSettingsSnapshot(provider.id),
                 )
-                webSearchStatus.value = ""; error.value = null
             }
-            .onFailure { error.value = "无法保存搜索服务商。" }
+            .onFailure { searchSave.value = SearchSaveFeedback.PROVIDER_FAILED }
         refreshRuntimeFacts()
     }
 
-    fun setWebSearchEnabled(providerId: String, enabled: Boolean) {
-        val provider = searchProviderForAction(providerId) ?: return
-        val ref = app.container.settings.webSearchSecretRef(provider)
-        if (ref == null || app.container.secrets.inventory().status(ref) != SecretStatus.ACTIVE) {
-            error.value = "请先保存当前服务商的 API Key。"
+    fun setWebSearchEnabled(providerId: String, enabled: Boolean) = updateSearchBinding(providerId, enabled)
+
+    fun clearWebSearch(providerId: String) = updateSearchBinding(providerId, null)
+
+    private fun updateSearchBinding(providerId: String, enabled: Boolean?) {
+        if (searchWriteBusy) return
+        val displayed = runtimeFacts.value.search
+        val target = displayed.targetFor(providerId, requireKey = true)
+        searchSave.value = SearchSaveFeedback.NONE
+        if (target == null) {
+            searchSave.value = SearchSaveFeedback.CHANGED
+            refreshRuntimeFacts()
             return
         }
-        app.container.settings.setWebSearch(ref, enabled, provider)
-        webSearchStatus.value = if (enabled) "联网搜索已启用。" else "联网搜索已停用。"
+        if (!editDrafts.beginWrite()) return
         error.value = null
-        refreshRuntimeFacts()
-    }
-
-    fun clearWebSearch(providerId: String) {
-        val provider = searchProviderForAction(providerId) ?: return
-        val oldRef = app.container.settings.webSearchSecretRef(provider)
-        try {
-            app.container.settings.setWebSearch(null, enabled = false, provider = provider)
-            oldRef?.let { app.container.secrets.inventory().retireIfUnreferenced(it) }
-            webSearchStatus.value = "联网搜索凭据已移除。"
-            error.value = null
-        } catch (_: Exception) {
-            webSearchStatus.value = "联网搜索凭据未能完整移除。"
-            error.value = "无法安全移除联网搜索凭据。"
+        searchSave.value = SearchSaveFeedback.UPDATING
+        val (provider, revision) = target
+        viewModelScope.launch {
+            try {
+                val updated = app.container.updateSearchBinding(provider, revision, enabled)
+                    .unlessSuperseded(displayed, runtimeFacts.value.search)
+                if (updated == null) {
+                    searchSave.value = SearchSaveFeedback.CHANGED
+                } else {
+                    runtimeFacts.value = runtimeFacts.value.copy(search = updated)
+                    searchSave.value = bindingFeedback(enabled)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                searchSave.value = SearchSaveFeedback.UPDATE_FAILED
+            } finally {
+                editDrafts.endWrite()
+            }
+            refreshRuntimeFacts()
         }
-        refreshRuntimeFacts()
     }
 
     fun theme(value: String) {

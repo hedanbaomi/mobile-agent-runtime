@@ -8,6 +8,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -24,6 +30,29 @@ import runtime.mobileagent.storage.BundledSqliteConnection
 /** Real Keystore and SQLite; every alias and database belongs only to this fixture. */
 @RunWith(AndroidJUnit4::class)
 class AndroidSecretStoreDeviceTest {
+    @Test
+    fun concurrentFirstSavesShareTheNewAlias() = withFixture { store, db, alias, ref ->
+        val other = AndroidSecretStore(InstrumentationRegistry.getInstrumentation().targetContext, db, alias)
+        val writers = listOf(store, other)
+        val start = CyclicBarrier(writers.size)
+        coroutineScope {
+            writers.mapIndexed { index, writer ->
+                async(Dispatchers.IO) {
+                    start.await(10, TimeUnit.SECONDS)
+                    writer.put("$ref-$index", "test-value-$index".toCharArray())
+                }
+            }.awaitAll()
+        }
+        for (index in writers.indices) {
+            val result = store.resolveForHost("$ref-$index")
+            try {
+                assertArrayEquals("test-value-$index".toCharArray(), result)
+            } finally {
+                result.fill('\u0000')
+            }
+        }
+    }
+
     @Test
     fun tamperedCiphertextFailsWithoutReplacingTheSavedCredential() = withFixture { store, db, _, ref ->
         val expected = "synthetic-secret-store-credential".toCharArray()

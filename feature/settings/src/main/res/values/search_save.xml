@@ -1,0 +1,21 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="search_saving">Saving the key on this device…</string>
+    <string name="search_saved">Key saved and web search enabled. Allow web search for each Agent that needs it.</string>
+    <string name="search_changed">Search settings changed. Check the selected provider and try again.</string>
+    <string name="search_invalid">Paste only the API key, without spaces or line breaks.</string>
+    <string name="search_failed">Could not save the key. Check device storage and try again.</string>
+    <string name="search_provider_label">Search provider</string>
+    <string name="search_select">Select</string>
+    <string name="search_enable">Enable search service</string>
+    <string name="search_configured">%1$s key saved. Search results are untrusted. Pages never open automatically.</string>
+    <string name="search_unconfigured">No key for %1$s. Paste your key above to enable search.</string>
+    <string name="search_updating">Updating search settings…</string>
+    <string name="search_enabled">Web search enabled.</string>
+    <string name="search_disabled">Web search disabled.</string>
+    <string name="search_removed">Search key removed.</string>
+    <string name="search_update_failed">Could not update the search settings. Try again.</string>
+    <string name="search_provider_failed">Could not save the search provider.</string>
+    <string name="search_unsaved">The key you entered for %1$s has not been saved.</string>
+</resources>

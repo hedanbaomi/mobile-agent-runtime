@@ -62,4 +62,5 @@
     <string name="provider_role_reranker">重排</string>
     <string name="provider_hide_advanced">收起高级设置</string>
     <string name="provider_show_advanced">高级设置 · 参数、上下文与输出上限</string>
+    <string name="provider_probe_cancel_warning">取消后，服务商仍可能对已发送的请求收费。</string>
 </resources>

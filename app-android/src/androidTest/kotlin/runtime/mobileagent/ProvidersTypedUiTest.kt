@@ -340,6 +340,25 @@ class ProvidersTypedUiTest {
         compose.onNodeWithText("Compatible 使用传统 messages 与 /chat/completions；保留用于兼容 OpenAI 风格旧端点。", useUnmergedTree = true).assertIsDisplayed()
     }
 
+    @Test
+    fun runningProbeWarnsAboutChargesAndCanBeCancelled() {
+        val probe = mutableStateOf(ProviderProbeUiState(phase = ProbePhase.RUNNING, operation = ProbeOperation.CAPABILITY))
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources("zh-CN") {
+                MaterialTheme {
+                    ProvidersScreen(
+                        state = state(probe.value),
+                        actions = ProvidersActions(onCloseProbe = { probe.value = ProviderProbeUiState() }),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("取消后，服务商仍可能对已发送的请求收费。").assertIsDisplayed()
+        compose.onNodeWithTag("provider.probe.dismiss").performClick()
+        compose.onNodeWithTag("provider.probe.dismiss").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(ProbePhase.IDLE, probe.value.phase) }
+    }
+
     private fun state(probe: ProviderProbeUiState): ProvidersUiState = ProvidersUiState(
         providers = listOf(
             ProviderCardUi(

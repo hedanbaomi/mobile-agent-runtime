@@ -24,7 +24,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -72,6 +72,7 @@ import runtime.mobileagent.provider.ModelRequest
 import runtime.mobileagent.provider.ParameterMerger
 import runtime.mobileagent.provider.ProbeConsent
 import runtime.mobileagent.provider.ProviderConnectionErrorCode
+import runtime.mobileagent.provider.isProviderTransportTimeout
 import runtime.mobileagent.provider.ProviderConnectionResult
 import runtime.mobileagent.provider.ProviderHttpResponseException
 import runtime.mobileagent.provider.RequestHeaderValue
@@ -133,7 +134,7 @@ class OpenAiResponsesAdapter(
             )
             val payload = buildPayload(request, includeImageBytes = true)
             val resolved = resolveHeaders(token, emptyMap())
-            withTimeout(CONNECTION_TIMEOUT_MS) {
+            withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
                 http.preparePost(url(baseUrl, "/responses")) {
                     contentType(ContentType.Application.Json)
                     headers {
@@ -164,7 +165,7 @@ class OpenAiResponsesAdapter(
                         }
                     }
                 }
-            }
+            } ?: ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, retryable = true, charged = true)
         } catch (_: InvalidConnectionConfigException) {
             ProviderConnectionResult.Failure(ProviderConnectionErrorCode.CONFIG_INVALID, retryable = false)
         } catch (_: SecretUnavailableException) {
@@ -177,16 +178,10 @@ class OpenAiResponsesAdapter(
                 else ProviderConnectionErrorCode.CONFIG_INVALID,
                 retryable = false,
             )
-        } catch (_: TimeoutCancellationException) {
-            ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, retryable = true, charged = true)
         } catch (_: SSLException) {
             ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TLS_FAILURE, retryable = false)
-        } catch (_: UnknownHostException) {
-            ProviderConnectionResult.Failure(ProviderConnectionErrorCode.NETWORK_UNREACHABLE, retryable = true)
-        } catch (_: ConnectException) {
-            ProviderConnectionResult.Failure(ProviderConnectionErrorCode.NETWORK_UNREACHABLE, retryable = true)
-        } catch (_: IOException) {
-            ProviderConnectionResult.Failure(ProviderConnectionErrorCode.NETWORK_UNREACHABLE, retryable = true)
+        } catch (error: IOException) {
+            openAiConnectionIoFailure(error)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
@@ -234,6 +229,7 @@ class OpenAiResponsesAdapter(
                     source = "metadata=${metadata.summary};stream=not-run;tools=not-run;image=not-run",
                     status = CapabilityProbeStatus.FAILED,
                     charged = metadata.charged,
+                    error = metadata.error,
                     operationId = operationId,
                     checks = listOf(
                         CapabilityCheckResult(CapabilityCheck.METADATA, metadata.status, metadata.httpStatus),
@@ -243,10 +239,8 @@ class OpenAiResponsesAdapter(
                     ),
                 )
             }
-            val stream = probeFeature(profile, resolved, token, ProbeFeature.STREAM, operationId)
-            val tools = probeFeature(profile, resolved, token, ProbeFeature.TOOLS, operationId)
-            val image = probeFeature(profile, resolved, token, ProbeFeature.IMAGE, operationId)
-            val features = listOf(stream, tools, image)
+            val features = probeOpenAiFeatures { probeFeature(profile, resolved, token, it, operationId) }
+            val (stream, tools, image) = features
             profileReport.copy(
                 supportsStream = stream.supported,
                 supportsTools = tools.supported,
@@ -254,6 +248,7 @@ class OpenAiResponsesAdapter(
                 source = "metadata=${metadata.summary};stream=${stream.summary};tools=${tools.summary};image=${image.summary}",
                 status = openAiCapabilityProbeStatus(features),
                 charged = metadata.charged || features.any { it.charged },
+                error = features.firstNotNullOfOrNull { it.error },
                 operationId = operationId,
                 checks = listOf(
                     CapabilityCheckResult(CapabilityCheck.METADATA, metadata.status, metadata.httpStatus),
@@ -268,8 +263,6 @@ class OpenAiResponsesAdapter(
             failedOpenAiProbeReport(profileReport, operationId, "secret-unavailable")
         } catch (_: InvalidHeaderException) {
             failedOpenAiProbeReport(profileReport, operationId, "invalid-config")
-        } catch (_: TimeoutCancellationException) {
-            failedOpenAiProbeReport(profileReport, operationId, "timeout")
         } catch (_: SSLException) {
             failedOpenAiProbeReport(profileReport, operationId, "tls-failure")
         } catch (_: UnknownHostException) {
@@ -989,7 +982,7 @@ class OpenAiResponsesAdapter(
         request: ModelRequest,
         require: ProbeRequirement,
     ): OpenAiFeatureProbeResult = try {
-        withTimeout(CONNECTION_TIMEOUT_MS) {
+        withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
             http.preparePost(url(baseUrl, "/responses")) {
                 contentType(ContentType.Application.Json)
                 headers { headers.values.forEach { (name, value) -> append(name, value) } }
@@ -1052,19 +1045,14 @@ class OpenAiResponsesAdapter(
                     )
                 }
             }
-        }
+        } ?: timedOutFeature()
     } catch (cancel: CancellationException) {
         throw cancel
-    } catch (_: TimeoutCancellationException) {
-        OpenAiFeatureProbeResult("timeout", false, true, status = CapabilityCheckStatus.UNKNOWN)
     } catch (_: SSLException) {
         OpenAiFeatureProbeResult("tls-failure", false, true, status = CapabilityCheckStatus.UNKNOWN)
-    } catch (_: UnknownHostException) {
-        OpenAiFeatureProbeResult("network-unreachable", false, true, status = CapabilityCheckStatus.UNKNOWN)
-    } catch (_: ConnectException) {
-        OpenAiFeatureProbeResult("network-unreachable", false, true, status = CapabilityCheckStatus.UNKNOWN)
-    } catch (_: IOException) {
-        OpenAiFeatureProbeResult("network-unreachable", false, true, status = CapabilityCheckStatus.UNKNOWN)
+    } catch (error: IOException) {
+        if (error.isProviderTransportTimeout()) timedOutFeature()
+        else OpenAiFeatureProbeResult("network-unreachable", false, true, status = CapabilityCheckStatus.UNKNOWN)
     } catch (_: Exception) {
         OpenAiFeatureProbeResult("unknown-outcome", false, true, status = CapabilityCheckStatus.UNKNOWN)
     }
@@ -1144,7 +1132,7 @@ class OpenAiResponsesAdapter(
 
     private fun connectionFailureForHttp(status: Int, raw: String): ProviderConnectionResult.Failure = when (status) {
         401, 403 -> ProviderConnectionResult.Failure(ProviderConnectionErrorCode.AUTH_FAILED, status, retryable = false, charged = true)
-        408 -> ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, status, retryable = true, charged = true)
+        408, 504 -> ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, status, retryable = true, charged = true)
         429 -> ProviderConnectionResult.Failure(ProviderConnectionErrorCode.RATE_LIMITED, status, retryable = true, charged = true)
         in 400..499 -> ProviderConnectionResult.Failure(classifyOpenAiClientError(status, raw), status, retryable = false, charged = true)
         in 500..599 -> ProviderConnectionResult.Failure(ProviderConnectionErrorCode.PROVIDER_REJECTED, status, retryable = true, charged = true)

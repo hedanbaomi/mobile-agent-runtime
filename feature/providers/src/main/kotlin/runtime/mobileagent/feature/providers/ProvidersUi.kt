@@ -1071,7 +1071,7 @@ private fun CheckRow(label: String, checked: Boolean, onChecked: (Boolean) -> Un
 @Composable
 private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Boolean) {
     ProviderAlertDialog(
-        onDismissRequest = { if (probe.phase != ProbePhase.RUNNING) onClose() },
+        onDismissRequest = onClose,
         title = {
             Text(
                 when (probe.operation) {
@@ -1086,8 +1086,12 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                 if (probe.phase == ProbePhase.RUNNING) {
                     CircularProgressIndicator(Modifier.size(24.dp))
                     Text(stringResource(R.string.ui_checking_042eed1e), modifier = Modifier.padding(top = 8.dp))
+                    Text(stringResource(R.string.provider_probe_cancel_warning), style = MaterialTheme.typography.bodySmall)
                 } else {
                     Text(probePhaseLabel(probe.phase, zh), modifier = Modifier.padding(top = 8.dp))
+                    probe.error?.takeIf { probe.operation == ProbeOperation.CAPABILITY }?.let {
+                        Text(connectionErrorLabel(it, zh), color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 probe.connection?.let { connection ->
                     if (connection.success) {
@@ -1132,7 +1136,12 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                 }
             }
         },
-        confirmButton = { if (probe.phase != ProbePhase.RUNNING) Button(onClick = onClose) { Text(stringResource(R.string.ui_close_6cf4a777)) } },
+        confirmButton = {
+            Button(onClick = onClose, modifier = Modifier.testTag("provider.probe.dismiss")) {
+                val label = if (probe.phase == ProbePhase.RUNNING) R.string.ui_cancel_998b9c48 else R.string.ui_close_6cf4a777
+                Text(stringResource(label))
+            }
+        },
     )
 }
 

@@ -16,13 +16,10 @@ import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
 import java.io.ByteArrayOutputStream
-import java.net.ConnectException
 import java.net.URLEncoder
-import java.net.UnknownHostException
-import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import runtime.mobileagent.provider.isProviderTransportTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -149,7 +146,7 @@ class OpenAiCompatibleAdapter(
             )
             val payload = buildPayload(request, includeImageBytes = true)
             val resolved = resolveHeaders(token, emptyMap())
-            return withTimeout(CONNECTION_TIMEOUT_MS) {
+            return withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
                 http.preparePost(url(baseUrl, "/chat/completions")) {
                     contentType(ContentType.Application.Json)
                     headers {
@@ -182,7 +179,7 @@ class OpenAiCompatibleAdapter(
                         )
                     }
                 }
-            }
+            } ?: ProviderConnectionResult.Failure(ProviderConnectionErrorCode.TIMEOUT, retryable = true, charged = true)
         } catch (_: InvalidConnectionConfigException) {
             return ProviderConnectionResult.Failure(
                 code = ProviderConnectionErrorCode.CONFIG_INVALID,
@@ -207,42 +204,14 @@ class OpenAiCompatibleAdapter(
                 },
                 retryable = false,
             )
-        } catch (_: TimeoutCancellationException) {
-            return ProviderConnectionResult.Failure(
-                code = ProviderConnectionErrorCode.TIMEOUT,
-                retryable = true,
-                charged = true,
-            )
-        } catch (error: SocketTimeoutException) {
-            return ProviderConnectionResult.Failure(
-                code = ProviderConnectionErrorCode.TIMEOUT,
-                retryable = true,
-                charged = true,
-            )
         } catch (_: SSLException) {
             return ProviderConnectionResult.Failure(
                 code = ProviderConnectionErrorCode.TLS_FAILURE,
                 retryable = false,
                 charged = false,
             )
-        } catch (_: UnknownHostException) {
-            return ProviderConnectionResult.Failure(
-                code = ProviderConnectionErrorCode.NETWORK_UNREACHABLE,
-                retryable = true,
-                charged = false,
-            )
-        } catch (_: ConnectException) {
-            return ProviderConnectionResult.Failure(
-                code = ProviderConnectionErrorCode.NETWORK_UNREACHABLE,
-                retryable = true,
-                charged = false,
-            )
-        } catch (_: IOException) {
-            return ProviderConnectionResult.Failure(
-                code = ProviderConnectionErrorCode.NETWORK_UNREACHABLE,
-                retryable = true,
-                charged = false,
-            )
+        } catch (error: IOException) {
+            return openAiConnectionIoFailure(error)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -281,7 +250,9 @@ class OpenAiCompatibleAdapter(
         val token = secret.concatToString()
         return try {
             val resolved = resolveHeaders(token, emptyMap())
-            val metadata = probeMetadata(profile.modelId, resolved)
+            val metadata = withTimeoutOrNull(CONNECTION_TIMEOUT_MS) {
+                probeMetadata(profile.modelId, resolved)
+            } ?: metadataTimeout()
             // A provider which does not implement the optional per-model
             // metadata route must not prevent the independent chat feature
             // probes. Authentication, transport and malformed responses do
@@ -295,6 +266,7 @@ class OpenAiCompatibleAdapter(
                     source = "metadata=${metadata.summary};stream=not-run;tools=not-run;image=not-run",
                     status = CapabilityProbeStatus.FAILED,
                     charged = metadata.charged,
+                    error = metadata.error,
                     operationId = operationId,
                     checks = listOf(
                         CapabilityCheckResult(
@@ -309,10 +281,11 @@ class OpenAiCompatibleAdapter(
                 )
             }
 
-            val stream = probeDeclaredFeature(profile, resolved, ProbeFeature.STREAM)
-            val tools = probeDeclaredFeature(profile, resolved, ProbeFeature.TOOLS)
-            val image = probeDeclaredFeature(profile, resolved, ProbeFeature.IMAGE)
-            val featureResults = listOf(stream, tools, image)
+            val featureResults = probeOpenAiFeatures {
+                withTimeoutOrNull(CONNECTION_TIMEOUT_MS) { probeDeclaredFeature(profile, resolved, it) }
+                    ?: timedOutFeature()
+            }
+            val (stream, tools, image) = featureResults
             val featureStatus = openAiCapabilityProbeStatus(featureResults)
             val overallStatus = if (metadata.status == CapabilityCheckStatus.UNSUPPORTED &&
                 featureStatus == CapabilityProbeStatus.SUCCEEDED
@@ -332,6 +305,7 @@ class OpenAiCompatibleAdapter(
                 // A chat capability probe is potentially billable even when
                 // the provider later rejects or truncates it.
                 charged = metadata.charged || featureResults.any { it.charged },
+                error = featureResults.firstNotNullOfOrNull { it.error },
                 operationId = operationId,
                 checks = listOf(
                     CapabilityCheckResult(CapabilityCheck.METADATA, metadata.status, metadata.httpStatus),
@@ -1021,7 +995,7 @@ class OpenAiCompatibleAdapter(
         )
         return if (
             direct.status == CapabilityCheckStatus.UNSUPPORTED &&
-            (direct.httpStatus == 404 || direct.httpStatus == 405)
+            direct.httpStatus in setOf(404, 405)
         ) {
             probeMetadataPath(
                 path = "/models",
@@ -1073,8 +1047,9 @@ class OpenAiCompatibleAdapter(
         }
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
-    } catch (_: Exception) {
-        MetadataProbeResult(
+    } catch (error: Exception) {
+        if (error.isProviderTransportTimeout()) metadataTimeout()
+        else MetadataProbeResult(
             summary = "unknown-outcome",
             verified = false,
             status = CapabilityCheckStatus.UNKNOWN,
@@ -1298,7 +1273,8 @@ class OpenAiCompatibleAdapter(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error.isProviderTransportTimeout()) return timedOutFeature()
             // The request may have reached the provider before transport
             // failure. Preserve UNKNOWN_OUTCOME/charged semantics instead of
             // presenting this as a free, retry-safe failure.
@@ -1433,7 +1409,7 @@ class OpenAiCompatibleAdapter(
         404 -> ProviderConnectionResult.Failure(
             classifyOpenAiClientError(status, raw), status, retryable = false, charged = true,
         )
-        408 -> ProviderConnectionResult.Failure(
+        408, 504 -> ProviderConnectionResult.Failure(
             code = ProviderConnectionErrorCode.TIMEOUT,
             httpStatus = status,
             retryable = true,
@@ -1469,6 +1445,11 @@ class OpenAiCompatibleAdapter(
         val charged: Boolean = false,
         val httpStatus: Int? = null,
         val status: CapabilityCheckStatus = CapabilityCheckStatus.FAILED,
+        val error: ProviderConnectionErrorCode? = probeHttpError(httpStatus),
+    )
+
+    private fun metadataTimeout() = MetadataProbeResult(
+        "timeout", verified = false, status = CapabilityCheckStatus.UNKNOWN, error = ProviderConnectionErrorCode.TIMEOUT,
     )
 
 

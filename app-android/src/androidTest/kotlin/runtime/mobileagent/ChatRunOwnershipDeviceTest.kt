@@ -29,6 +29,95 @@ import runtime.mobileagent.skills.ToolResult
 
 /** Real ChatViewModel and SQLite with a controlled runtime/deadline, no provider request. */
 class ChatRunOwnershipDeviceTest {
+    @Test fun onlyTheCurrentUneditedUnknownPromptCanAcknowledgeAndSend() = fixture { app, a, b ->
+        val runs = app.container.runs
+        val prior = UUID.randomUUID().toString()
+        runs.create(RunRecord(prior, checkNotNull(app.container.conversations.get(a)).snapshotId, a,
+            state = RunStatus.UNKNOWN_OUTCOME, createdAt = "2026-10-10T00:00:00Z"))
+        val vm = viewModel(app, a, ChatRunExecution(collectEvents = { _, accept ->
+            val run = runs.list(a).single { it.runId != prior }
+            accept(RuntimeEvent.RunFinished(run.runId, RunState.COMPLETED, null, 1, 0))
+        }))
+        val image = ChatImageUpload("GIF89a".toByteArray(), "image/gif")
+        main {
+            vm.attachImages(listOf(image to null))
+            vm.input("A")
+            vm.send()
+            vm.input("B")
+        }
+        await { !vm.state.value.streaming }
+        assertNull(vm.unknownRetry.value)
+        assertEquals("B", vm.state.value.input)
+        assertEquals(1, vm.state.value.pendingImages.size)
+
+        fun prompt(): ChatUnknownRetry {
+            main { vm.input("A"); vm.send() }
+            await { vm.unknownRetry.value != null && !vm.state.value.streaming }
+            return checkNotNull(vm.unknownRetry.value)
+        }
+        val cleared = prompt()
+        main { vm.input(""); vm.acknowledgeUnknown(cleared) }
+        assertEquals("", vm.state.value.input)
+        assertEquals(1, vm.state.value.pendingImages.size)
+        val removed = prompt()
+        main {
+            vm.clearImageDraft()
+            assertNull(vm.unknownRetry.value)
+            vm.acknowledgeUnknown(removed)
+        }
+        assertTrue(vm.state.value.pendingImages.isEmpty())
+        val switched = prompt()
+        main { vm.selectSession(b); vm.input("different"); vm.acknowledgeUnknown(switched) }
+        await { !vm.state.value.loading }
+        assertEquals("different", vm.state.value.input)
+        assertTrue(runs.list(b).isEmpty())
+        main { vm.selectSession(a) }
+        await { !vm.state.value.loading }
+        val current = prompt()
+        main { vm.acknowledgeUnknown(switched); vm.cancelUnknownRetry(switched) }
+        assertSame(current, vm.unknownRetry.value)
+        assertNull(runs.list(a).single().retryAcknowledgedAt)
+        assertTrue(app.container.conversations.messages(a).isEmpty())
+        main { vm.acknowledgeUnknown(current); vm.input("next"); vm.acknowledgeUnknown(current) }
+        await { !vm.state.value.streaming && !vm.state.value.loading }
+        assertNotNull(runs.list(a).single { it.runId == prior }.retryAcknowledgedAt)
+        assertEquals(RunStatus.COMPLETED, runs.list(a).single { it.runId != prior }.state)
+        assertEquals("A", app.container.conversations.messages(a).single { it.role == MessageRole.USER }.text)
+        assertEquals("next", vm.state.value.input)
+    }
+
+    @Test fun nextDraftFollowsTheFirstSendAndSurvivesLaterSends() = fixture { app, a, _ ->
+        lateinit var vm: ChatViewModel
+        vm = viewModel(app, a, ChatRunExecution(collectEvents = { _, accept ->
+            val id = checkNotNull(vm.state.value.selectedSessionId)
+            val run = app.container.runs.list(id).single()
+            accept(RuntimeEvent.RunFinished(run.runId, RunState.COMPLETED, null, 1, 0))
+        }))
+        val agent = checkNotNull(vm.state.value.selectedAgentId)
+        for (newThread in listOf(false, true)) {
+            if (newThread) {
+                main { vm.selectAgent(agent) }
+                await { !vm.state.value.loading && vm.state.value.selectedSessionId == null }
+            }
+            val next = if (newThread) "B in new thread" else "B in existing thread"
+            main {
+                vm.input("A")
+                vm.send()
+                vm.input(next)
+            }
+            await { !vm.state.value.streaming && !vm.state.value.loading }
+            val id = checkNotNull(vm.state.value.selectedSessionId)
+            if (newThread) assertNotEquals(a, id) else assertEquals(a, id)
+            assertEquals(RunStatus.COMPLETED, app.container.runs.list(id).single().state)
+            assertEquals("A", app.container.conversations.messages(id).single { it.role == MessageRole.USER }.text)
+            assertEquals(next, vm.state.value.input)
+            kotlinx.coroutines.runBlocking { app.container.chatDraftPersistence.flushAll() }
+            assertEquals(next, app.container.chatDrafts.load(chatDraftOwner(id, null)))
+            assertEquals("B in existing thread", app.container.chatDrafts.load(chatDraftOwner(a, null)))
+            if (newThread) assertEquals("", app.container.chatDrafts.load(chatDraftOwner(null, agent)))
+        }
+    }
+
     @Test
     fun anotherViewModelArchivingDuringPreflightDeniesAdmissionAndPreservesDraft() = fixture { app, a, _ ->
         val reachedAdmission = CountDownLatch(1)

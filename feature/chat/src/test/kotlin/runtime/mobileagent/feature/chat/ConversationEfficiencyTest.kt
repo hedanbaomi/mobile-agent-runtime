@@ -7,6 +7,60 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class ConversationEfficiencyTest {
+    @Test fun streamingRebuildsOnlyTheOpenTurnAcrossOneHundredFrames() {
+        val history = buildList {
+            repeat(100) { i ->
+                add(ChatMessageUi("u$i", "user", "question"))
+                add(ChatMessageUi("a$i", "assistant", "first"))
+                add(ChatMessageUi("t$i", "tool", "result"))
+                add(ChatMessageUi("b$i", "assistant", "second"))
+            }
+            add(ChatMessageUi("current", "user", "new question"))
+        }
+        val projection = ConversationTimeline()
+        var previous = projection.project(history)
+        var rebuilt = 0
+        var full = 0
+        repeat(100) { frame ->
+            val messages = history + ChatMessageUi("live", "assistant", "x".repeat(frame + 1), streaming = true)
+            val expected = groupConversationMessages(messages)
+            val actual = projection.project(messages)
+            assertEquals(expected, actual)
+            full += expected.size
+            rebuilt += actual.indices.count { actual[it] !== previous.getOrNull(it) }
+            previous = actual
+        }
+        assertEquals(20_200, full)
+        assertEquals(100, rebuilt)
+    }
+
+    @Test fun projectionMatchesFullGroupingAfterPaginationEditsToolContinuationsAndReset() {
+        val projection = ConversationTimeline()
+        fun check(messages: List<ChatMessageUi>) {
+            assertEquals(groupConversationMessages(messages), projection.project(messages))
+        }
+        val page = listOf(ChatMessageUi("t", "tool", "result"), ChatMessageUi("a", "ASSISTANT", "reply"))
+        val history = listOf(ChatMessageUi("open", "assistant", "start")) + page
+        val user = ChatMessageUi("u", "user", "prompt")
+        val next = history + user + ChatMessageUi("b", "assistant", "answer", streaming = true)
+        check(page)
+        check(history)
+        check(history + user)
+        check(next)
+        check(next + ChatMessageUi("t2", "TOOL", "data") + ChatMessageUi("c", "assistant", "continued"))
+        check(next.map { if (it.id == "a") it.copy(reasoning = "updated", citationIds = listOf("new")) else it })
+        check(next.map { if (it.id == "u") it.copy(role = "tool") else it })
+        check(emptyList())
+        check(listOf(user.copy(text = "different conversation")))
+    }
+
+    @Test fun longIndentedFenceStillRequiresAMatchingClosingRun() {
+        val fence = "~".repeat(4096)
+        val text = "   ${fence}kotlin\n~~~\ncontent\n$fence\n# End"
+        assertEquals(listOf(MarkdownBlock("code", "~~~\ncontent"), MarkdownBlock("heading", "End", 1)),
+            markdownBlocks(text))
+    }
+
     @Test fun unboundRepliesPreserveTokensCodeListsAndBlankFragmentsExactly() {
         val raw = listOf("Unbound 【x】", "", "~~~\n[citation:x]\n~~~\n## Sources\n- [x]")
         val expected = ReplyPresentation(raw, emptyMap(), listOf(raw.first(), raw.last()).joinToString("\n\n"))

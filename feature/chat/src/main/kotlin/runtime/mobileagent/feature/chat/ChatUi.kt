@@ -600,7 +600,8 @@ private fun ChatConversationContent(
                     find = find,
                     showGlobalMenu = showGlobalMenu,
                 )
-                val timeline = remember(state.messages) { groupConversationMessages(state.messages) }
+                val projection = remember(state.selectedSessionId) { ConversationTimeline() }
+                val timeline = remember(projection, state.messages) { projection.project(state.messages) }
                 // The optional earlier-history button occupies the first lazy-list item.
                 val rowOffset = if (state.hasMoreMessages) 1 else 0
                 // Wait for the first page before creating the saved list. Measure from the newest

@@ -8,6 +8,25 @@ import org.junit.jupiter.api.Test
 
 class SettingsEditDraftsTest {
     @Test
+    fun onlyActualEditsAndDiscardInvalidateFeedback() {
+        var changes = 0
+        val drafts = SettingsEditDrafts { changes++ }
+        drafts.changeKey("exa", "test-only")
+        drafts.changeKey("exa", "test-only")
+        drafts.beginWrite()
+        drafts.changeKey("exa", "late")
+        assertEquals("test-only", drafts.key("exa"))
+        drafts.clearSearchKey()
+        drafts.endWrite()
+        drafts.reconcile(SettingsUiState(webSearchProviderId = "exa"))
+        assertEquals(1, changes)
+        drafts.changeKey("exa", "replacement")
+        drafts.changeKey("exa", "")
+        drafts.clear()
+        assertEquals(4, changes)
+    }
+
+    @Test
     fun clearSearchKeyClearsOnlySearchDraftAndPreservesPromptDraft() {
         val drafts = SettingsEditDrafts()
         drafts.changeKey("tavily", "invalid key with spaces")

@@ -15,7 +15,7 @@ enum class PromptWriteFeedback(val message: Int?) {
 }
 
 /** In-memory only. No Bundle, saved state, data-class stringification or cross-provider reuse. */
-class SettingsEditDrafts {
+class SettingsEditDrafts(private val onSearchDraftChanged: () -> Unit = {}) {
     private val write = mutableStateOf(false)
     val writing: androidx.compose.runtime.State<Boolean> get() = write
 
@@ -52,6 +52,9 @@ class SettingsEditDrafts {
     internal fun key(provider: String): String = if (searchOwner == provider) searchText else ""
 
     internal fun changeKey(provider: String, text: String) {
+        // Ignore late IME events while the submitted draft is being written.
+        if (writing.value || key(provider) == text) return
+        onSearchDraftChanged()
         searchOwner = provider.takeIf { text.isNotEmpty() }
         searchText = text
     }
@@ -65,7 +68,7 @@ class SettingsEditDrafts {
     }
 
     internal fun reconcile(state: SettingsUiState) {
-        if (state.webSearchProviderId != searchOwner) changeKey(state.webSearchProviderId, "")
+        if (state.webSearchProviderId != searchOwner) clearSearchKey()
         if (!state.globalRootPromptUnlocked || editedPrompt == state.globalRootPrompt) editedPrompt = null
     }
 
@@ -75,6 +78,7 @@ class SettingsEditDrafts {
     }
 
     fun clear() {
+        onSearchDraftChanged()
         clearSearchKey()
         if (promptFeedback != PromptWriteFeedback.WRITING) promptFeedback = PromptWriteFeedback.IDLE
         editedPrompt = null

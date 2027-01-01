@@ -78,7 +78,8 @@ class SecretInventory(private val db: SqlConnection) {
         collectOrphans()
     }
 
-    fun collectOrphans() {
+    // Do not pair an old reference snapshot with secrets committed by a newer writer.
+    fun collectOrphans() = db.transaction {
         val referenced = referencedSecretRefs()
         db.query("SELECT ref, status FROM secrets").forEach { row ->
             val ref = row.string("ref")

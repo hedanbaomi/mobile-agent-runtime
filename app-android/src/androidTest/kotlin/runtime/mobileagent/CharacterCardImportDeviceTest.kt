@@ -8,7 +8,6 @@ import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.FileProvider
@@ -18,6 +17,9 @@ import java.io.DataOutputStream
 import java.io.File
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import java.util.zip.CRC32
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -34,7 +36,16 @@ class CharacterCardImportDeviceTest {
     private val characterName = "角色卡青禾-$suffix"
 
     @Test fun jsonPreviewCancelDraftModelSelectionSaveAndGreetingAreReal() {
-        val (vm, modelLabel) = screen(decoys = true)
+        val attempts = AtomicInteger()
+        val releaseRead = CompletableDeferred<Unit>()
+        val (vm, modelLabel) = screen(decoys = true) { repository, id ->
+            if (attempts.incrementAndGet() == 1) {
+                releaseRead.await()
+                null
+            } else {
+                readStoredCharacterCard(repository, id)
+            }
+        }
         val app = compose.activity.application as MobileAgentApp
         val beforeAgents = app.container.agents.list().size
         val beforeBooks = app.container.worldBooks.list().size
@@ -58,16 +69,10 @@ class CharacterCardImportDeviceTest {
             compose.runOnIdle { assertNotNull(vm.state.value.error) }
             assertEquals(beforeAgents, app.container.agents.list().size)
             scrollTo("agents.model.chat").performClick()
-            // Full-suite fixtures leave a long menu. A composed offscreen label
-            // is not a selected model; scroll to the real item before tapping.
-            val modelOption = compose.onNodeWithText(modelLabel)
-            val menu = compose.onNode(hasScrollAction() and hasAnyAncestor(isPopup()))
-            var scrolls = 0
-            val step = menu.fetchSemanticsNode().boundsInRoot.height / 2f
-            while (!modelOption.isDisplayed() && scrolls++ < 80) {
-                menu.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
-            }
-            modelOption.assertIsDisplayed().performClick()
+            // The target is beyond the first screen. Find and tap the actual row without
+            // relying on a half-screen step or an assumed maximum number of scrolls.
+            compose.onNodeWithTag("agents.model.chat.choices").performScrollToNode(hasText(modelLabel))
+            compose.onNodeWithText(modelLabel).assertIsDisplayed().performClick()
             compose.runOnIdle { assertEquals("cc-model-$suffix", vm.state.value.editor!!.chatModelId) }
             compose.onNodeWithTag(AgentTestTags.SAVE).assertIsEnabled().performClick()
             try {
@@ -100,7 +105,36 @@ class CharacterCardImportDeviceTest {
                 assertTrue(vm.state.value.editor!!.characterCardLoading)
                 vm.save() // Loading metadata must not save a temporary null card.
             }
-            compose.waitUntil(15_000) { vm.state.value.editor?.characterCardLoading == false }
+            // Hold just this metadata read until the attempted save has definitely returned.
+            // A fast device may otherwise complete an unblocked read before openEditor returns.
+            compose.waitUntil(5_000) { attempts.get() == 1 }
+            val pending = compose.runOnIdle {
+                assertTrue(vm.state.value.editor!!.characterCardLoading)
+                assertFalse(vm.saving.value)
+                checkNotNull(vm.state.value.editor)
+            }
+            compose.onNodeWithTag("agents.card.loading").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag(AgentTestTags.SAVE).assertIsNotEnabled()
+            compose.runOnIdle { vm.edit(pending.copy(name = "$characterName draft")) }
+            assertEquals(saved.characterCard, app.container.agents.get(saved.id)!!.characterCard)
+            releaseRead.complete(Unit)
+            compose.waitUntil(15_000) { vm.state.value.editor?.characterCardRead == CharacterCardRead.FAILED }
+            compose.onNodeWithTag("agents.editor.error").assertIsDisplayed()
+            compose.onNodeWithTag("agents.card.loading").assertDoesNotExist()
+            compose.onNodeWithTag(AgentTestTags.SAVE).assertIsNotEnabled()
+            compose.runOnIdle {
+                vm.save()
+                assertFalse(vm.saving.value)
+            }
+            compose.onNodeWithTag("agents.card.retry").performScrollTo().assertIsDisplayed().performClick()
+            compose.waitUntil(15_000) { vm.state.value.editor?.characterCardRead == CharacterCardRead.READY }
+            compose.runOnIdle {
+                assertEquals(2, attempts.get())
+                vm.edit(pending) // A stale callback cannot put the editor back into the loading state.
+                assertEquals("$characterName draft", vm.state.value.editor!!.name)
+                assertEquals(saved.characterCard, vm.state.value.editor!!.characterCard)
+            }
+            compose.onNodeWithTag(AgentTestTags.SAVE).assertIsEnabled()
             assertEquals(saved.characterCard, app.container.agents.get(saved.id)!!.characterCard)
             scrollTo("agents.editor.mode.trpg").assertIsSelected().assertIsNotEnabled()
             scrollTo("agents.editor.mode.normal").assertIsNotEnabled()
@@ -113,6 +147,29 @@ class CharacterCardImportDeviceTest {
             assertEquals(AgentMode.TRPG, app.container.agents.get(saved.id)!!.mode)
             assertEquals(saved.characterCard, app.container.agents.get(saved.id)!!.characterCard)
         } finally { input.delete() }
+    }
+
+    @Test fun staleInputCannotCrossNewOrReopenedEditingSessions() {
+        val (vm, _) = screen()
+        val app = compose.activity.application as MobileAgentApp
+        val saved = app.container.agents.saveWithPrompt(
+            AgentProfile("session-$suffix", "Saved", "pending", "cc-model-$suffix", revision = 0),
+            "Local only",
+        )
+        for (id in listOf(null, saved.id)) {
+            compose.runOnIdle {
+                vm.openEditor(id)
+                val first = checkNotNull(vm.state.value.editor)
+                vm.closeEditor()
+                vm.openEditor(id)
+                val second = checkNotNull(vm.state.value.editor)
+                assertNotEquals(first.editSession, second.editSession)
+                vm.edit(second.copy(name = "Keep this"))
+                vm.edit(first.copy(name = "Discard this"))
+                assertEquals("Keep this", vm.state.value.editor!!.name)
+                vm.closeEditor()
+            }
+        }
     }
 
     @Test fun pngImportCanOmitBookAndGreetingAndDiscardWithoutWriting() {
@@ -164,7 +221,10 @@ class CharacterCardImportDeviceTest {
         } finally { input.delete() }
     }
 
-    private fun screen(decoys: Boolean = false): Pair<AgentsViewModel, String> {
+    private fun screen(
+        decoys: Boolean = false,
+        cardReads: CharacterCardReader = readStoredCharacterCard,
+    ): Pair<AgentsViewModel, String> {
         val app = compose.activity.application as MobileAgentApp
         app.ensureHostInitialized()
         val providerId = "cc-provider-$suffix"
@@ -179,7 +239,7 @@ class CharacterCardImportDeviceTest {
                 capabilities = setOf("stream"), contextLimit = 32768, outputLimit = 1024, revision = 1))
         }
         lateinit var vm: AgentsViewModel
-        compose.runOnUiThread { vm = AgentsViewModel(app, SavedStateHandle()) }
+        compose.runOnUiThread { vm = AgentsViewModel(app, SavedStateHandle(), Dispatchers.IO, cardReads) }
         compose.setContent {
             val imported by vm.characterImports.state
             val original by vm.state
@@ -191,7 +251,7 @@ class CharacterCardImportDeviceTest {
                     onImportCharacter = { vm.characterImports.picked(selectedUri, vm.characterImports.beginPicker(true)) },
                     onCharacterImportChange = vm.characterImports::change,
                     onConfirmCharacterImport = vm.characterImports::confirm,
-                    onCancelCharacterImport = vm.characterImports::cancel), renderEditorAsPage = true)
+                    onCancelCharacterImport = vm.characterImports::cancel, onRetryCharacterCard = vm::retryCharacterCard), renderEditorAsPage = true)
             }
         }
         return vm to label

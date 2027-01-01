@@ -110,7 +110,7 @@ private fun ImportChoice(checked: Boolean, enabled: Boolean, label: String, onCh
 @Composable
 internal fun CharacterCardEditorFields(editor: AgentEditorUi, actions: AgentsActions, zh: Boolean) {
     if (editor.characterCardLoading) {
-        Text(stringResource(R.string.character_card_loading))
+        Text(stringResource(R.string.character_card_loading), Modifier.testTag("agents.card.loading"))
         return
     }
     val card = editor.characterCard ?: return

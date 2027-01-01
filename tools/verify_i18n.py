@@ -18,6 +18,8 @@ HAN = re.compile(r'[\u3400-\u9fff]')
 TOKEN = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*|\*/')
 FORMAT = re.compile(r'%%|%([1-9]\d*)\$([a-zA-Z])')
 HOST_FILES = (
+    'app-android/src/main/kotlin/runtime/mobileagent/AgentSkillOptions.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/WorldBookAgentBindings.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ui/HostInitializationScreen.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ui/QuickStartCard.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ui/ShellStateHolders.kt',

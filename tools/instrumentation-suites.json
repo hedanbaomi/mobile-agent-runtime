@@ -90,6 +90,7 @@
     ],
     "full": [
       "runtime.mobileagent.ApiEmbeddingDeviceTest",
+      "runtime.mobileagent.AgentEditorChoicesDeviceTest",
       "runtime.mobileagent.ProviderHttpEndpointDeviceTest",
       "runtime.mobileagent.AgentsConversationRoutingDeviceTest",
       "runtime.mobileagent.AgentsGrantUiTest",

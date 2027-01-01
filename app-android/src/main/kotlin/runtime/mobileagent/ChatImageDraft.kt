@@ -61,6 +61,18 @@ internal class ChatImageDraft(private val state: MutableState<ChatUiState>) {
         if (messages.isNotEmpty()) state.value = state.value.copy(status = messages.joinToString(" "), statusKind = "error")
     }
 
+    fun uploadForPreview(id: String) = selected().firstOrNull { it.ui.id == id }?.upload
+
+    fun move(id: String, offset: Int) {
+        val screen = state.value
+        if (screen.streaming || screen.loading || screen.pendingTool != null || screen.selectedSessionArchived) return
+        if (offset != -1 && offset != 1) return
+        val items = selected()
+        val index = items.indexOfFirst { it.ui.id == id }
+        if (index < 0 || index + offset !in items.indices) return
+        draft = screen.selectedSessionId to items.toMutableList().apply { add(index + offset, removeAt(index)) }
+    }
+
     fun remove(id: String) {
         if (state.value.streaming) return
         val current = draft ?: return

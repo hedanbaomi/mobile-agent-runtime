@@ -152,7 +152,7 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
                     providerId = providerDraft.id, modelProfileId = providerDraft.modelProfileId,
                     name = providerDraft.name, baseUrl = providerDraft.baseUrl, apiFormat = providerDraft.apiFormat,
                     modelId = providerDraft.modelId,
-                    apiKey = providerDraft.apiKey, role = role ?: runtime.mobileagent.domain.ModelRole.CHAT,
+                    apiKey = providerDraft.apiKey.trim(), role = role ?: runtime.mobileagent.domain.ModelRole.CHAT,
                     capabilities = buildSet {
                         add("stream"); if (providerDraft.vision) add("image"); if (providerDraft.tools) add("tools")
                         models.firstOrNull { it.id == providerDraft.modelProfileId }?.capabilities.orEmpty()

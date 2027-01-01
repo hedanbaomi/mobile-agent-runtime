@@ -10,7 +10,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -219,6 +222,101 @@ class OpenAiResponsesAdapterTest {
         outputLimit = 256,
         revision = 1,
     )
+
+    @Test
+    fun stalledProbeReturnsBillableTimeoutOnceAndCallerCancellationPropagates() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = testDispatcher
+                addHandler {
+                    calls++
+                    awaitCancellation()
+                }
+            }
+        }
+        try {
+            val adapter = OpenAiResponsesAdapter(http, "https://example.invalid/v1")
+            suspend fun probe() = adapter.probe(profile(), "token".toCharArray(), ProbeConsent.GRANTED)
+            val report = probe()
+            assertEquals(runtime.mobileagent.provider.CapabilityProbeStatus.FAILED, report.status)
+            assertEquals(ProviderConnectionErrorCode.TIMEOUT, report.error)
+            assertTrue(report.charged)
+            assertEquals(1, calls)
+            assertEquals(null, withTimeoutOrNull(100) { probe() })
+            assertEquals(2, calls)
+            assertEquals(null, withTimeoutOrNull(100) { adapter.testConnection(profile(), "token".toCharArray()) })
+            assertEquals(3, calls)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun transportTimeoutKeepsPostChargesButMetadataGetIsFree() = runBlocking {
+        var calls = 0
+        val http = HttpClient(MockEngine { calls++; throw java.net.SocketTimeoutException("read timed out") })
+        try {
+            val chat = OpenAiCompatibleAdapter(http, "https://example.invalid/v1")
+            val responses = OpenAiResponsesAdapter(http, "https://example.invalid/v1")
+            for (adapter in listOf(chat, responses)) {
+                val failure = adapter.testConnection(profile(), "token".toCharArray())
+                    as runtime.mobileagent.provider.ProviderConnectionResult.Failure
+                assertEquals(ProviderConnectionErrorCode.TIMEOUT, failure.code)
+                assertTrue(failure.charged)
+                val report = adapter.probe(profile(), "token".toCharArray(), ProbeConsent.GRANTED)
+                assertEquals(ProviderConnectionErrorCode.TIMEOUT, report.error)
+                assertEquals(adapter === responses, report.charged)
+                assertTrue(report.checks.drop(1).all { it.status == CapabilityCheckStatus.NOT_RUN })
+            }
+            assertEquals(4, calls)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun timedOutStreamKeepsMetadataAndSkipsAllRemainingPaidChecks() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        for (responses in listOf(false, true)) {
+            for (failure in listOf("socket", "stall", "http")) {
+                var calls = 0
+                val http = HttpClient(MockEngine) {
+                    engine {
+                        dispatcher = testDispatcher
+                        addHandler {
+                            calls++
+                            when {
+                                calls == 1 -> respond(
+                                    if (responses) """{"status":"completed","output_text":"ok"}"""
+                                    else """{"id":"gpt-responses"}""",
+                                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                                )
+                                failure == "stall" -> awaitCancellation()
+                                failure == "http" -> respond("{}", HttpStatusCode.RequestTimeout)
+                                else -> throw java.net.SocketTimeoutException("read timed out")
+                            }
+                        }
+                    }
+                }
+                try {
+                    val adapter = if (responses) OpenAiResponsesAdapter(http, "https://example.invalid/v1")
+                        else OpenAiCompatibleAdapter(http, "https://example.invalid/v1")
+                    val report = adapter.probe(profile(), "token".toCharArray(), ProbeConsent.GRANTED)
+                    assertEquals(2, calls, "responses=$responses, failure=$failure")
+                    assertEquals(ProviderConnectionErrorCode.TIMEOUT, report.error)
+                    assertTrue(report.charged)
+                    val checks = report.checks.associate { it.capability to it.status }
+                    assertEquals(CapabilityCheckStatus.VERIFIED, checks[CapabilityCheck.METADATA])
+                    assertEquals(CapabilityCheckStatus.NOT_RUN, checks[CapabilityCheck.TOOLS])
+                    assertEquals(CapabilityCheckStatus.NOT_RUN, checks[CapabilityCheck.IMAGE])
+                } finally {
+                    http.close()
+                }
+            }
+        }
+    }
 
     @Test
     fun profileOnlyVisionAndMissingCredentialsPreserveEachFormatsReportWithoutDispatch() = runBlocking {

@@ -10,6 +10,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -46,6 +49,32 @@ import runtime.mobileagent.provider.CapabilityCheckStatus
 class ProvidersTypedUiTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+
+    @Test
+    fun invalidVertexPlaceholderAndPastedAuthorizationBlockSaveUntilFixed() {
+        val form = mutableStateOf(ProviderDraft(
+            name = "Vertex", apiFormat = "GOOGLE_VERTEX_EXPRESS",
+            baseUrl = "https://example.invalid/v1/projects/PROJECT_ID/locations/global/publishers/google",
+            apiKey = "NOT_A_REAL_KEY",
+        ))
+        compose.setContent {
+            MaterialTheme {
+                ProvidersScreen(state = state(ProviderProbeUiState()).copy(editorOpen = true, draft = form.value),
+                    actions = ProvidersActions(onDraftChange = { form.value = it }))
+            }
+        }
+        val save = compose.onNodeWithTag("provider.save")
+        save.assertIsNotEnabled()
+        compose.onNodeWithTag("provider.baseUrl").performScrollTo()
+            .performTextReplacement("https://example.invalid/v1/publishers/google")
+        compose.runOnIdle { assertTrue(form.value.apiKey.isEmpty()) }
+        save.assertIsNotEnabled()
+        val key = compose.onNodeWithTag("provider.credential").performScrollTo()
+        key.performTextReplacement("Bearer NOT_A_REAL_KEY")
+        save.assertIsNotEnabled()
+        key.performTextReplacement("NOT-A-REAL.TOKEN_+=/")
+        save.assertIsEnabled()
+    }
 
     @Test
     fun googleFormatsFillOfficialEndpointsAndExplainOAuthInBothLanguages() {
@@ -309,6 +338,25 @@ class ProvidersTypedUiTest {
         compose.onNodeWithTag("provider.apiFormat.responses", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag("provider.apiFormat.compatible", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Compatible 使用传统 messages 与 /chat/completions；保留用于兼容 OpenAI 风格旧端点。", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun runningProbeWarnsAboutChargesAndCanBeCancelled() {
+        val probe = mutableStateOf(ProviderProbeUiState(phase = ProbePhase.RUNNING, operation = ProbeOperation.CAPABILITY))
+        compose.setContent {
+            runtime.mobileagent.ui.AppLocalizedResources("zh-CN") {
+                MaterialTheme {
+                    ProvidersScreen(
+                        state = state(probe.value),
+                        actions = ProvidersActions(onCloseProbe = { probe.value = ProviderProbeUiState() }),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("取消后，服务商仍可能对已发送的请求收费。").assertIsDisplayed()
+        compose.onNodeWithTag("provider.probe.dismiss").performClick()
+        compose.onNodeWithTag("provider.probe.dismiss").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(ProbePhase.IDLE, probe.value.phase) }
     }
 
     private fun state(probe: ProviderProbeUiState): ProvidersUiState = ProvidersUiState(

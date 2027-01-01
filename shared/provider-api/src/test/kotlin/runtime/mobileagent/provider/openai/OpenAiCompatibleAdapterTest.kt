@@ -6,6 +6,8 @@ package runtime.mobileagent.provider.openai
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -19,6 +21,8 @@ import runtime.mobileagent.provider.ModelEvent
 import runtime.mobileagent.provider.ModelRequest
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
+import io.ktor.client.engine.mock.MockRequestHandler
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -1175,10 +1179,18 @@ class OpenAiCompatibleAdapterTest {
         assertTrue(preview.contains("temperature"))
     }
 
+    // Use the same clock for MockEngine dispatch and the adapter's per-request
+    // deadline. A handler on Dispatchers.IO can lose a race to virtual time.
+    private fun TestScope.probeEngine(handler: MockRequestHandler) =
+        MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler(handler)
+        })
+
     @Test
     fun liveProbeRequiresConsentAndVerifiesDeclaredStreamSemantics() = runTest {
         var requests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             requests += 1
             if (request.url.encodedPath.endsWith("/models/demo")) {
                 respond("{\"id\":\"demo\",\"object\":\"model\"}", HttpStatusCode.OK)
@@ -1223,7 +1235,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataProbeFallsBackToModelsListForEncodedSlashModelIds() = runTest {
         val paths = mutableListOf<String>()
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             paths += request.url.encodedPath
             when {
                 request.url.encodedPath.endsWith("/models/deepseek-ai%2FDeepSeek-V3.2") ->
@@ -1263,7 +1275,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataProbeFallsBackToModelsListForIdsWithoutSlash() = runTest {
         val paths = mutableListOf<String>()
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             paths += request.url.encodedPath
             when {
                 request.url.encodedPath.endsWith("/models/deepseek-v4-flash") ->
@@ -1329,7 +1341,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataMismatchDoesNotFallBackOrPromoteCapabilities() = runTest {
         val paths = mutableListOf<String>()
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             paths += request.url.encodedPath
             respond("{\"id\":\"different-model\"}", HttpStatusCode.OK)
         }
@@ -1357,7 +1369,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataAuthFailureDoesNotFallBackForSlashModel() = runTest {
         val paths = mutableListOf<String>()
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             paths += request.url.encodedPath
             respond("unauthorized", HttpStatusCode.Unauthorized)
         }
@@ -1537,7 +1549,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataHttpSuccessWithMalformedBodyDoesNotPromoteManualCapabilities() = runTest {
         var requests = 0
-        val engine = MockEngine {
+        val engine = probeEngine {
             requests += 1
             respond("{}", HttpStatusCode.OK)
         }
@@ -1568,7 +1580,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun metadataHttpFailureDoesNotPromoteManualCapabilities() = runTest {
         var requests = 0
-        val engine = MockEngine {
+        val engine = probeEngine {
             requests += 1
             respond("unauthorized", HttpStatusCode.Unauthorized)
         }
@@ -1596,7 +1608,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun toolsAndImageRequireSemanticResponsesAndRecordRejectedFeature() = runTest {
         var requests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             requests += 1
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
@@ -1637,7 +1649,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun imageProbeUsesProcessorSizedImageInsteadOfOnePixelFixture() = runTest {
         var imageWidth = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             if (request.url.encodedPath.endsWith("/models/demo")) {
                 respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
             } else {
@@ -1675,7 +1687,7 @@ class OpenAiCompatibleAdapterTest {
     fun toolsCapabilityProbeUsesBoundedBudgetForFunctionCall() = runTest {
         var requests = 0
         var toolProbeBudget = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             requests += 1
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
@@ -1730,7 +1742,7 @@ class OpenAiCompatibleAdapterTest {
 
     @Test
     fun toolsCapabilityProbeWithoutAForcedCallIsInconclusiveNotFailed() = runTest {
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1766,7 +1778,7 @@ class OpenAiCompatibleAdapterTest {
     fun toolsProbeRetriesWithoutForcedToolChoiceWhenTheProviderRejectsTheShape() = runTest {
         var forcedRequests = 0
         var plainRequests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1820,7 +1832,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun featureProbePayloadCarriesValidatedModelParameters() = runTest {
         val bodies = mutableListOf<String>()
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1860,7 +1872,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun toolsProbeRewritesALegalProfileOutputLimitToTheProbeCap() = runTest {
         var chatBody = ""
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1903,7 +1915,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun toolsProbePreservesMaxCompletionTokensFieldNameAtTheProbeCap() = runTest {
         var chatBody = ""
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1941,7 +1953,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun toolsProbeKeepsACheaperProfileOutputLimitBelowTheProbeCap() = runTest {
         var chatBody = ""
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -1979,7 +1991,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun toolsProbeRejectsAProfileThatSetsBothOutputFieldsWithoutDispatch() = runTest {
         var chatRequests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -2027,7 +2039,7 @@ class OpenAiCompatibleAdapterTest {
         )
         for (status in terminal) {
             var chatRequests = 0
-            val engine = MockEngine { request ->
+            val engine = probeEngine { request ->
                 when {
                     request.url.encodedPath.endsWith("/models/demo") ->
                         respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -2069,7 +2081,7 @@ class OpenAiCompatibleAdapterTest {
     fun toolsProbeRetriesAnUnprocessableShapeRejectionWithoutForcedChoice() = runTest {
         var forcedRequests = 0
         var plainRequests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             when {
                 request.url.encodedPath.endsWith("/models/demo") ->
                     respond("{\"id\":\"demo\"}", HttpStatusCode.OK)
@@ -2146,7 +2158,7 @@ class OpenAiCompatibleAdapterTest {
     @Test
     fun streamWithoutValidPayloadAndDoneIsNotVerified() = runTest {
         var requests = 0
-        val engine = MockEngine { request ->
+        val engine = probeEngine { request ->
             requests += 1
             if (request.url.encodedPath.endsWith("/models/demo")) {
                 respond("{\"id\":\"demo\"}", HttpStatusCode.OK)

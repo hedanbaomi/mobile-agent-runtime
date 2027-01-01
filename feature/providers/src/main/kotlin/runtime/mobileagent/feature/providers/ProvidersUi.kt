@@ -759,8 +759,7 @@ private fun ProviderDetail(
 @Composable
 private fun ProviderEditorDialog(state: ProvidersUiState, actions: ProvidersActions, zh: Boolean) {
     val draft = state.draft
-    val showModelFields = draft.modelProfileId != null || draft.modelId.isNotBlank() || draft.id == null
-    val budgetError = if (showModelFields) providerBudgetError(draft.contextLimit, draft.outputLimit, draft.outputLimitMode, draft.contextLimitMode, draft.contextWindowValue, zh) else null
+    val validation = state.editorValidation(zh)
     ProviderAlertDialog(
         onDismissRequest = actions.onCloseEditor,
         title = { Text(providerEditorTitle(draft, zh)) },
@@ -769,12 +768,11 @@ private fun ProviderEditorDialog(state: ProvidersUiState, actions: ProvidersActi
                 state = state,
                 actions = actions,
                 zh = zh,
-                showModelFields = showModelFields,
-                budgetError = budgetError,
+                validation = validation,
                 modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
-        confirmButton = { Button(onClick = actions.onSave, enabled = budgetError == null, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) } },
+        confirmButton = { Button(onClick = actions.onSave, enabled = validation.canSave, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) } },
         dismissButton = { TextButton(onClick = actions.onCloseEditor) { Text(stringResource(R.string.ui_cancel_998b9c48)) } },
     )
 }
@@ -786,17 +784,14 @@ private fun ProviderEditorPage(
     zh: Boolean,
     modifier: Modifier,
 ) {
-    val draft = state.draft
-    val showModelFields = draft.modelProfileId != null || draft.modelId.isNotBlank() || draft.id == null
-    val budgetError = if (showModelFields) providerBudgetError(draft.contextLimit, draft.outputLimit, draft.outputLimitMode, draft.contextLimitMode, draft.contextWindowValue, zh) else null
+    val validation = state.editorValidation(zh)
     Surface(modifier.fillMaxSize().testTag("provider.editor.page")) {
         Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)) {
             ProviderEditorFields(
                 state = state,
                 actions = actions,
                 zh = zh,
-                showModelFields = showModelFields,
-                budgetError = budgetError,
+                validation = validation,
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
             )
             Row(
@@ -804,7 +799,7 @@ private fun ProviderEditorPage(
                 horizontalArrangement = Arrangement.End,
             ) {
                 TextButton(onClick = actions.onCloseEditor) { Text(stringResource(R.string.ui_cancel_998b9c48)) }
-                Button(onClick = actions.onSave, enabled = budgetError == null, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) }
+                Button(onClick = actions.onSave, enabled = validation.canSave, modifier = Modifier.testTag("provider.save")) { Text(stringResource(R.string.ui_save_ec8e6d58)) }
             }
         }
     }
@@ -821,11 +816,11 @@ private fun ProviderEditorFields(
     state: ProvidersUiState,
     actions: ProvidersActions,
     zh: Boolean,
-    showModelFields: Boolean,
-    budgetError: String?,
+    validation: ProviderEditorValidation,
     modifier: Modifier = Modifier,
 ) {
     val draft = state.draft
+    val budgetError = validation.budgetError
     val noCorrectionText = KeyboardOptions(
         capitalization = KeyboardCapitalization.None,
         autoCorrectEnabled = false,
@@ -892,17 +887,40 @@ private fun ProviderEditorFields(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("provider.apiFormat.explanation"),
         )
-        OutlinedTextField(draft.baseUrl, { actions.onDraftChange(draft.copy(baseUrl = it)) },
+        val endpointError = validation.endpointError?.takeIf { draft.baseUrl.isNotBlank() }
+        var clearedForTarget by remember(draft.id, draft.apiFormat) { mutableStateOf(false) }
+        OutlinedTextField(draft.baseUrl, {
+            val updated = draft.withBaseUrl(it)
+            if (draft.apiKey.isNotEmpty() && updated.apiKey.isEmpty()) clearedForTarget = true
+            actions.onDraftChange(updated)
+        },
             label = { Text(stringResource(R.string.ui_base_url_434ba70e)) },
+            isError = endpointError != null,
             supportingText = {
-                Text(stringResource(if (draft.baseUrl.trim().startsWith("http:", ignoreCase = true))
+                Text(stringResource(endpointError ?: if (draft.baseUrl.trim().startsWith("http:", ignoreCase = true))
                     R.string.ui_provider_http_warning else R.string.ui_provider_endpoint_help))
             },
             keyboardOptions = uriOptions, modifier = Modifier.fillMaxWidth().testTag("provider.baseUrl"))
-        OutlinedTextField(draft.apiKey, { actions.onDraftChange(draft.copy(apiKey = it)) }, label = {
-            Text(if (draft.id == null) { if (zh) "API 密钥" else "API key" }
-            else { if (zh) "替换 API 密钥（可选）" else "Replace API key (optional)" })
-        }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = noCorrectionAscii, modifier = Modifier.fillMaxWidth().testTag("provider.credential"))
+        OutlinedTextField(
+            value = draft.apiKey,
+            onValueChange = { clearedForTarget = false; actions.onDraftChange(draft.copy(apiKey = it)) },
+            label = {
+                Text(stringResource(if (validation.keyOptional) R.string.provider_key_optional else R.string.provider_key_required))
+            },
+            isError = validation.keyError != null,
+            supportingText = {
+                Text(stringResource(validation.keyError ?: when {
+                    clearedForTarget && !validation.keyOptional -> R.string.provider_key_cleared
+                    draft.id == null -> R.string.provider_key_new
+                    validation.keyOptional -> R.string.provider_key_keep
+                    else -> R.string.provider_key_enter
+                }))
+            },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = noCorrectionAscii.copy(keyboardType = KeyboardType.Password),
+            modifier = Modifier.fillMaxWidth().testTag("provider.credential"),
+        )
         Text(stringResource(R.string.ui_verify_capabilities_after_confirmation_provid_f616849a), style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
             value = draft.modelId,
@@ -912,10 +930,11 @@ private fun ProviderEditorFields(
             keyboardOptions = noCorrectionAscii,
             modifier = Modifier.fillMaxWidth().testTag("provider.modelId"),
         )
+        validation.modelError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         if (draft.modelProfileId == null && draft.modelId.isBlank()) {
             Text(stringResource(R.string.provider_model_hint), style = MaterialTheme.typography.bodySmall)
         }
-        if (showModelFields) {
+        if (validation.showModelFields) {
             ProviderRolePicker(draft, actions)
             CheckRow(if (zh) "输入包含图片" else "Input includes images", draft.vision) { actions.onDraftChange(draft.copy(vision = it)) }
             CheckRow(if (zh) "可调用工具" else "Can call tools", draft.tools) { actions.onDraftChange(draft.copy(tools = it)) }
@@ -1052,7 +1071,7 @@ private fun CheckRow(label: String, checked: Boolean, onChecked: (Boolean) -> Un
 @Composable
 private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Boolean) {
     ProviderAlertDialog(
-        onDismissRequest = { if (probe.phase != ProbePhase.RUNNING) onClose() },
+        onDismissRequest = onClose,
         title = {
             Text(
                 when (probe.operation) {
@@ -1067,8 +1086,12 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                 if (probe.phase == ProbePhase.RUNNING) {
                     CircularProgressIndicator(Modifier.size(24.dp))
                     Text(stringResource(R.string.ui_checking_042eed1e), modifier = Modifier.padding(top = 8.dp))
+                    Text(stringResource(R.string.provider_probe_cancel_warning), style = MaterialTheme.typography.bodySmall)
                 } else {
                     Text(probePhaseLabel(probe.phase, zh), modifier = Modifier.padding(top = 8.dp))
+                    probe.error?.takeIf { probe.operation == ProbeOperation.CAPABILITY }?.let {
+                        Text(connectionErrorLabel(it, zh), color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 probe.connection?.let { connection ->
                     if (connection.success) {
@@ -1113,7 +1136,12 @@ private fun ProbeDialog(probe: ProviderProbeUiState, onClose: () -> Unit, zh: Bo
                 }
             }
         },
-        confirmButton = { if (probe.phase != ProbePhase.RUNNING) Button(onClick = onClose) { Text(stringResource(R.string.ui_close_6cf4a777)) } },
+        confirmButton = {
+            Button(onClick = onClose, modifier = Modifier.testTag("provider.probe.dismiss")) {
+                val label = if (probe.phase == ProbePhase.RUNNING) R.string.ui_cancel_998b9c48 else R.string.ui_close_6cf4a777
+                Text(stringResource(label))
+            }
+        },
     )
 }
 

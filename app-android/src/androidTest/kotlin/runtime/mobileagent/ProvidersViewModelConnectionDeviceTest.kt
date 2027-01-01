@@ -587,6 +587,64 @@ class ProvidersViewModelConnectionDeviceTest {
         assertEquals(ProbePhase.SUCCESS, harness.vm.probeState.value.phase)
     }
 
+    @Test
+    fun viewModelDeadlineStopsBothHungOperationsWithoutReplay() {
+        val calls = AtomicInteger()
+        suspend fun hang(): Nothing {
+            calls.incrementAndGet()
+            kotlinx.coroutines.awaitCancellation()
+        }
+        val (vm, modelId) = harness(onTest = { hang() }, onProbe = { hang() }, deadlineMs = 150)
+        vm.testConnection(modelId, approved = true)
+        waitUntil(vm) { !vm.busy.value }
+        assertEquals(ProbePhase.FAILURE, vm.probeState.value.phase)
+        assertEquals(ProviderConnectionErrorCode.TIMEOUT, vm.probeState.value.connection?.error)
+        assertTrue(vm.probeState.value.charged)
+        vm.probe(modelId, approved = true)
+        waitUntil(vm) { !vm.busy.value }
+        assertEquals(ProbePhase.FAILURE, vm.probeState.value.phase)
+        assertEquals(ProbeOperation.CAPABILITY, vm.probeState.value.operation)
+        assertEquals(ProviderConnectionErrorCode.TIMEOUT, vm.probeState.value.error)
+        assertTrue(vm.probeState.value.charged)
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun cancellingCapabilityProbeReleasesUiAndDoesNotReplaceNextConnection() {
+        val started = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val (vm, modelId) = harness(
+            onTest = { ProviderConnectionResult.Success(latencyMs = 3, charged = true) },
+            onProbe = {
+                started.countDown()
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled.countDown()
+                }
+            },
+        )
+        vm.testConnection(modelId, approved = true)
+        waitUntil(vm) { !vm.busy.value }
+        assertTrue(vm.status.value.isNotBlank())
+        vm.probe(modelId, approved = false)
+        assertTrue(vm.status.value.isNotBlank())
+        vm.probe(modelId, approved = true)
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            assertTrue(vm.status.value.isBlank())
+            vm.clearProbe()
+            assertTrue(vm.status.value.isBlank())
+            assertFalse(vm.busy.value)
+            assertEquals(ProbePhase.IDLE, vm.probeState.value.phase)
+            vm.testConnection(modelId, approved = true)
+        }
+        assertTrue(cancelled.await(2, TimeUnit.SECONDS))
+        waitUntil(vm) { !vm.busy.value }
+        assertEquals(ProbePhase.SUCCESS, vm.probeState.value.phase)
+        assertEquals(ProbeOperation.CONNECTION, vm.probeState.value.operation)
+    }
+
     private fun metadata(model: ModelProfile) = runtime.mobileagent.provider.ContextWindowMetadata(
         1000000, runtime.mobileagent.domain.contextWindowTarget(model.providerId, "https://example.invalid/v1", model.modelId),
         java.time.Instant.now().toString(), "scripted public metadata",
@@ -596,6 +654,7 @@ class ProvidersViewModelConnectionDeviceTest {
         onTest: suspend (ModelProfile) -> ProviderConnectionResult,
         onProbe: suspend (ModelProfile) -> CapabilityReport = { error("probe unused") },
         onMetadata: suspend (ModelProfile) -> runtime.mobileagent.provider.ContextWindowMetadata? = { null },
+        deadlineMs: Long? = null,
     ): Harness {
         val suffix = UUID.randomUUID().toString().replace("-", "")
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
@@ -623,10 +682,9 @@ class ProvidersViewModelConnectionDeviceTest {
         )
         app.container.profiles.createProvider(provider)
         app.container.profiles.createModel(model)
-        val vm = ProvidersViewModel(
-            app,
-            ProviderAdapterFactory { ScriptedAdapter(onTest, onProbe, onMetadata) },
-        )
+        val factory = ProviderAdapterFactory { ScriptedAdapter(onTest, onProbe, onMetadata) }
+        val vm = if (deadlineMs == null) ProvidersViewModel(app, factory)
+            else ProvidersViewModel(app, factory, deadlineMs, deadlineMs)
         return Harness(vm, model.id)
     }
 

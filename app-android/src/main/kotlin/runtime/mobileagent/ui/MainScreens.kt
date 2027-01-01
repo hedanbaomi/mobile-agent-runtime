@@ -503,7 +503,7 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                         composable(AppRoutes.SETTINGS) {
                             SettingsRoute(it, chinese, ::requestRoute, chatVm,
                                 { requestRoute(AppRoutes.MCP) },
-                                { settingsRevision++ }, autoCheckUpdate = pendingUpdateCheck,
+                                { settingsRevision++ }, shell = draftState, autoCheckUpdate = pendingUpdateCheck,
                                 phoneShortcut = phoneShortcut, onPhoneNavigation = { next ->
                                     if (next == null) requestRoute(AppRoutes.CHAT) else phoneShortcut = next
                                 },
@@ -712,6 +712,8 @@ private fun ChatRoute(vm: runtime.mobileagent.ChatViewModel, chinese: Boolean, o
             ))
         },
         onRemovePendingImage = vm::removePendingImage,
+        onMovePendingImage = vm::movePendingImage,
+        onPreviewPendingImage = vm::previewPendingImage,
         onToggleDegradation = vm::degrade, onSelectSession = vm::selectSession,
         onNewSession = { vm.newSessionAsync() }, onSelectAgent = vm::selectAgent,
         onNewSessionForAgent = { agentId -> vm.selectAgent(agentId); vm.newSessionAsync(); Unit },
@@ -1589,9 +1591,21 @@ private fun AnnouncementsRoute(entry: NavBackStackEntry, chinese: Boolean, showB
 }
 
 @Composable
+internal fun WatchSettingsWrite(
+    shell: ShellDraftState,
+    drafts: runtime.mobileagent.feature.settings.SettingsEditDrafts,
+) {
+    androidx.compose.runtime.DisposableEffect(shell, drafts) {
+        shell.watchWrite(drafts.writing)
+        onDispose { shell.releaseWrite(drafts.writing) }
+    }
+}
+
+@Composable
 private fun SettingsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (String) -> Unit,
     chatVm: runtime.mobileagent.ChatViewModel,
     onOpenMcp: () -> Unit, onSettingsChanged: () -> Unit, aboutOnly: Boolean = false,
+    shell: ShellDraftState? = null,
     autoCheckUpdate: Boolean = false, onAutoCheckConsumed: () -> Unit = {}, showBack: Boolean = false,
     phoneShortcut: PhoneControlPage? = null, onPhoneNavigation: (PhoneControlPage?) -> Unit = {},
     onPageChanged: ((String?, (() -> Unit)?) -> Unit)? = null,
@@ -1600,6 +1614,7 @@ private fun SettingsRoute(entry: NavBackStackEntry, chinese: Boolean, onRoute: (
     coveredByOverlay: Boolean = false,
     onBack: () -> Unit = {}) {
     val vm: runtime.mobileagent.SettingsViewModel = viewModel(viewModelStoreOwner = entry)
+    if (shell != null) WatchSettingsWrite(shell, vm.editDrafts)
     val app = LocalContext.current.applicationContext as MobileAgentApp
     var thirdParty by remember { mutableStateOf(runtime.mobileagent.feature.settings.ThirdPartyNoticesUiState()) }
     var exportChooserOpen by remember { mutableStateOf(false) }

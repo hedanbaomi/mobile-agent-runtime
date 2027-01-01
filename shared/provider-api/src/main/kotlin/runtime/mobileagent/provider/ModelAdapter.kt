@@ -9,6 +9,11 @@ import kotlinx.serialization.json.JsonElement
 import java.io.IOException
 import runtime.mobileagent.domain.ModelProfile
 
+internal fun Throwable.isProviderTransportTimeout(): Boolean =
+    this is java.net.SocketTimeoutException ||
+        this is io.ktor.client.plugins.HttpRequestTimeoutException ||
+        this is io.ktor.client.network.sockets.ConnectTimeoutException
+
 /**
  * A provider connection check is deliberately separate from capability
  * discovery.  It answers only whether the current model configuration can
@@ -86,6 +91,7 @@ data class CapabilityReport(
     val operationId: String = "",
     /** Structured per-capability results; [source] remains a legacy audit summary. */
     val checks: List<CapabilityCheckResult> = emptyList(),
+    val error: ProviderConnectionErrorCode? = null,
 )
 
 enum class CapabilityProbeStatus { PROFILE_ONLY, SUCCEEDED, PARTIAL, FAILED }

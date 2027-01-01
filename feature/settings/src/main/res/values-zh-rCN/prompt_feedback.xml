@@ -1,0 +1,7 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="sett_root_prompt_writing">正在保存…</string>
+    <string name="sett_root_prompt_saved">全局根提示词设置已保存。</string>
+    <string name="sett_root_prompt_failed">无法确认更改是否已保存，请重试。</string>
+</resources>

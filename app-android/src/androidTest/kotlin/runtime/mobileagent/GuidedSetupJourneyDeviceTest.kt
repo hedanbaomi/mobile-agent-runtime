@@ -4,6 +4,7 @@
 package runtime.mobileagent
 
 import android.os.Build
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -29,6 +30,7 @@ class GuidedSetupJourneyDeviceTest {
         compose.onNodeWithTag(tag).performScrollTo().performTextReplacement(value)
     }
 
+    @OptIn(ExperimentalTestApi::class)
     private fun checkSettingsRecreation() {
         await("conversation.more").performClick()
         await("conversation.phoneSettings").performClick()
@@ -50,6 +52,12 @@ class GuidedSetupJourneyDeviceTest {
         await("global.shell").performTouchInput { swipeRight() }
         await("global.drawer.navigation.settings").performClick()
         await("settings.phone.channel")
+        await("settings.find").performClick().performTextReplacement("API key")
+        compose.onNodeWithTag("settings.find").performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertFalse(displayed("global.drawer.navigation.settings"))
+        await("settings.open.search")
+        await("settings.find.clear").performClick()
         compose.onNodeWithTag("settings.open.search").performScrollTo().performClick()
         val field = "settings.web_search.key"
         val draft = UUID.randomUUID().toString()

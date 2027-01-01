@@ -1,0 +1,15 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_replace_project">Replace PROJECT_ID in the URL with your Google Cloud project ID.</string>
+    <string name="provider_bearer_error">Paste just the key, without the Bearer prefix.</string>
+    <string name="provider_key_characters">Check for spaces, line breaks or non-ASCII text in the key.</string>
+    <string name="provider_invalid_port">Use a port between 1 and 65535.</string>
+    <string name="provider_invalid_scheme">Use HTTP or HTTPS.</string>
+    <string name="provider_invalid_url">Enter a base URL without credentials, a query or a fragment.</string>
+    <string name="provider_key_new">Required. Paste the key only, without the Bearer prefix.</string>
+    <string name="provider_key_optional">Replace API key (optional)</string>
+    <string name="provider_key_required">API key</string>
+    <string name="provider_key_keep">Leave blank to keep the saved key.</string>
+    <string name="provider_key_enter">Enter a key for this URL and API format. A key saved for another target cannot be reused.</string>
+</resources>

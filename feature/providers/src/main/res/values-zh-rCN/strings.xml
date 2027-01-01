@@ -10,7 +10,7 @@
     <string name="ui_add_provider_bf4c9732" formatted="false">添加服务商</string>
     <string name="ui_api_format_s_b2e6629e">API 格式：%1$s</string>
     <string name="ui_automatic_70aefbbf" formatted="false">自动</string>
-    <string name="ui_base_url_434ba70e" formatted="false">基础地址</string>
+    <string name="ui_base_url_434ba70e" formatted="false">基础地址（必填）</string>
     <string name="ui_cancel_998b9c48" formatted="false">取消</string>
     <string name="ui_capability_probe_cd9280e9" formatted="false">能力探测</string>
     <string name="ui_checking_042eed1e" formatted="false">正在检查…</string>
@@ -36,7 +36,7 @@
     <string name="ui_model_response_normal_s_ms_9996fbc3">模型响应正常 · %1$s ms</string>
     <string name="ui_models_and_capabilities_1b9330b3" formatted="false">模型与能力</string>
     <string name="ui_models_c9b1f445" formatted="false"> 个模型</string>
-    <string name="ui_name_dd4dc4c5" formatted="false">名称</string>
+    <string name="ui_name_dd4dc4c5" formatted="false">名称（必填）</string>
     <string name="ui_no_model_metadata_is_available_62aa07af" formatted="false">添加模型后即可测试连接和探测能力。</string>
     <string name="ui_no_providers_configured_d8e9b861" formatted="false">尚未配置服务商</string>
     <string name="ui_open_mcp_settings_4c0d5a3a" formatted="false">打开 MCP 设置</string>

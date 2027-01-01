@@ -1,0 +1,15 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_replace_project">请将地址中的 PROJECT_ID 换成你的 Google Cloud 项目 ID。</string>
+    <string name="provider_bearer_error">请只粘贴密钥，去掉开头的 Bearer 和空格。</string>
+    <string name="provider_key_characters">请检查密钥中的空格、换行和非英文符号。</string>
+    <string name="provider_invalid_port">端口必须在 1 到 65535 之间。</string>
+    <string name="provider_invalid_scheme">请使用 HTTP 或 HTTPS。</string>
+    <string name="provider_invalid_url">请填写有效的基础地址，不能含凭据、查询参数或片段。</string>
+    <string name="provider_key_new">必填。只粘贴密钥，不要加 Bearer 前缀。</string>
+    <string name="provider_key_optional">替换 API 密钥（可选）</string>
+    <string name="provider_key_required">API 密钥</string>
+    <string name="provider_key_keep">留空可保留已保存的密钥。</string>
+    <string name="provider_key_enter">请填写适用于当前地址和 API 格式的密钥。更换地址或格式后不会沿用原密钥。</string>
+</resources>

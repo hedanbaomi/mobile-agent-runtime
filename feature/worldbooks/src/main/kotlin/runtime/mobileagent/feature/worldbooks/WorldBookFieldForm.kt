@@ -5,6 +5,8 @@ package runtime.mobileagent.feature.worldbooks
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,26 +31,23 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/**
- * Renders the generic field form the host supplies. Every kind gets a real editable
- * control; a value is never shown as read-only JSON. Changes are reported through
- * [onChange] with the field key and the new text, so the host stays the only writer.
- */
-@Composable
-internal fun WorldBookFieldForm(
+/** Keep field controls in the editor list. A long form must not be composed as one giant row. */
+internal fun LazyListScope.worldBookFields(
+    owner: String,
     fields: List<WorldBookFieldUi>,
     onChange: (String, String) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth()) {
-        if (fields.isEmpty()) {
+    if (fields.isEmpty()) {
+        item(key = "$owner:empty") {
             Text(
                 stringResource(R.string.wb_no_fields),
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 6.dp),
             )
-        } else {
-            fields.forEach { field -> WorldBookFieldRow(field, onChange) }
+        }
+    } else {
+        items(fields, key = { "$owner:field:${it.key}" }, contentType = { it.kind }) { field ->
+            WorldBookFieldRow(field, onChange)
         }
     }
 }

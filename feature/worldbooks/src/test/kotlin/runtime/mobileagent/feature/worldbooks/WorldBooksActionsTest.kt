@@ -30,8 +30,9 @@ class WorldBooksActionsTest {
         actions.onSelectEntry("uid")
         actions.onEntryFieldChange("title", "value")
         actions.onSettingFieldChange("scan_depth", "4")
-        actions.onDuplicateEntry()
-        actions.onDeleteEntry()
+        actions.onToggleEntry("u2", false)
+        actions.onDuplicateEntry("u3")
+        actions.onDeleteEntry("u4")
         actions.onSave()
         actions.onCloseEditor()
         actions.onDuplicateBook()
@@ -64,8 +65,9 @@ class WorldBooksActionsTest {
             onSelectEntry = { events += "selectEntry:$it" },
             onEntryFieldChange = { key, value -> events += "entryField:$key=$value" },
             onSettingFieldChange = { key, value -> events += "settingField:$key=$value" },
-            onDuplicateEntry = { events += "duplicateEntry" },
-            onDeleteEntry = { events += "deleteEntry" },
+            onToggleEntry = { uid, enabled -> events += "toggleEntry:$uid:$enabled" },
+            onDuplicateEntry = { events += "duplicateEntry:$it" },
+            onDeleteEntry = { events += "deleteEntry:$it" },
             onSave = { events += "save" },
             onCloseEditor = { events += "closeEditor" },
             onDuplicateBook = { events += "duplicateBook" },
@@ -89,8 +91,9 @@ class WorldBooksActionsTest {
         actions.onSelectEntry("u1")
         actions.onEntryFieldChange("title", "t")
         actions.onSettingFieldChange("depth", "4")
-        actions.onDuplicateEntry()
-        actions.onDeleteEntry()
+        actions.onToggleEntry("u2", false)
+        actions.onDuplicateEntry("u3")
+        actions.onDeleteEntry("u4")
         actions.onSave()
         actions.onCloseEditor()
         actions.onDuplicateBook()
@@ -103,13 +106,14 @@ class WorldBooksActionsTest {
         actions.onPreview()
         actions.onDismissError()
 
-        assertEquals(24, events.size)
-        assertEquals("export:ORIGINAL", events[20])
+        assertEquals(25, events.size)
+        assertEquals(listOf("toggleEntry:u2:false", "duplicateEntry:u3", "deleteEntry:u4"), events.subList(11, 14))
+        assertEquals("export:ORIGINAL", events[21])
         assertTrue(events.contains("entryField:title=t"))
         assertTrue(events.contains("settingField:depth=4"))
         assertEquals("toggle:b1:true", events[3])
-        assertEquals("previewInput:in", events[21])
-        assertEquals("dismissError", events[23])
+        assertEquals("previewInput:in", events[22])
+        assertEquals("dismissError", events[24])
     }
 
     @Test

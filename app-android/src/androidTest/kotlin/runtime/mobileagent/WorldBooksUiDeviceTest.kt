@@ -15,19 +15,99 @@ import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import runtime.mobileagent.feature.worldbooks.WorldBookEditorUi
+import runtime.mobileagent.feature.worldbooks.WorldBookEntryUi
 import runtime.mobileagent.feature.worldbooks.WorldBookExportKind
+import runtime.mobileagent.feature.worldbooks.WorldBookFieldUi
+import runtime.mobileagent.feature.worldbooks.WorldBooksActions
+import runtime.mobileagent.feature.worldbooks.WorldBooksScreen
+import runtime.mobileagent.feature.worldbooks.WorldBooksUiState
 import runtime.mobileagent.ui.WorldBooksRoute
 
 /** Real production route and ViewModel, including content:// IO and persisted edits. */
 class WorldBooksUiDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
 
+    @Test fun rowMutationsCannotLeakToTheSelectionWhenAnInvalidFieldPreventsSwitching() {
+        val vm = screen()
+        compose.runOnIdle {
+            vm.create()
+            vm.addEntry()
+            vm.entryField("title", "First")
+            vm.addEntry()
+            val rows = checkNotNull(vm.state.value.editor).entries
+            vm.entryField("content", "unsaved")
+            assertSame(rows, checkNotNull(vm.state.value.editor).entries)
+            vm.entryField("order", "-")
+            vm.toggleEntry("0", false)
+            assertNotNull(vm.state.value.error)
+            val rejected = checkNotNull(vm.state.value.editor)
+            assertEquals("1", rejected.selectedEntryUid)
+            assertTrue(rejected.entries.all { it.enabled })
+            assertEquals("unsaved", rejected.entryFields.single { it.key == "content" }.value)
+            vm.entryField("order", "100")
+            vm.duplicateEntry("0")
+            assertEquals("2", vm.state.value.editor?.selectedEntryUid)
+            assertTrue(vm.state.value.editor!!.entries.last().title.startsWith("First"))
+            vm.deleteEntry("0")
+            assertEquals(listOf("1", "2"), vm.state.value.editor!!.entries.map { it.uid })
+            assertEquals("2", vm.state.value.editor?.selectedEntryUid)
+            vm.deleteEntry("removed")
+            assertEquals(listOf("1", "2"), vm.state.value.editor!!.entries.map { it.uid })
+            vm.selectEntry("1")
+            assertEquals("unsaved", vm.state.value.editor!!.entryFields.single { it.key == "content" }.value)
+        }
+    }
+
+    @Test fun renamedRowUsesItsDraftTitleAndAFailedToggleShowsTheReason() {
+        val vm = screen()
+        compose.runOnIdle {
+            vm.create()
+            repeat(14) { vm.addEntry() }
+            vm.entryField("title", "Renamed row")
+        }
+        scrollTo("worldbooks.editor.entry.delete.13").performClick()
+        compose.onNode(hasText("Renamed row", substring = true) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithTag("worldbooks.delete.cancel").performClick()
+        compose.runOnIdle { vm.entryField("order", "-") }
+        scrollTo("worldbooks.editor.entry.toggle.12").performClick()
+        compose.onNodeWithTag("worldbooks.error").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("13", vm.state.value.editor?.selectedEntryUid)
+            assertTrue(vm.state.value.editor!!.entries.all { it.enabled })
+        }
+    }
+
+    @Test fun importedIdentifiersDoNotCollideWithLayoutKeysAndNavigationReachesLongLists() {
+        val ids = listOf("entry-fields", "tail", "status", "settings-fields", "top-bar") + List(80) { "id-$it" }
+        val editor = WorldBookEditorUi(
+            id = "test",
+            entries = ids.map { WorldBookEntryUi(it, it, "", enabled = true, constant = false) },
+            selectedEntryUid = ids.first(),
+            entryFields = listOf(WorldBookFieldUi("title", "Title", "Example")),
+        )
+        var opened: String? = null
+        compose.setContent {
+            MaterialTheme {
+                WorldBooksScreen(WorldBooksUiState(editor = editor), WorldBooksActions(onSelectEntry = { opened = it }))
+            }
+        }
+        scrollTo("worldbooks.editor.entry.select.entry-fields").performClick()
+        compose.runOnIdle { assertEquals("entry-fields", opened) }
+        compose.onNodeWithTag("worldbooks.editor.entry.fields").assertIsDisplayed()
+        scrollTo("worldbooks.back.entry").performClick()
+        compose.onNodeWithTag("worldbooks.editor.entry.select.entry-fields").assertIsDisplayed()
+        scrollTo("worldbooks.back.top").performClick()
+        compose.onNodeWithTag("worldbooks.editor.save").assertIsDisplayed()
+    }
+
     @Test fun createEditPreviewAndToggleAnUnselectedEntryWithoutChangingItsNeighbor() {
         val vm = screen()
         compose.onNodeWithTag("worldbooks.create").performClick()
         val name = "UI world ${UUID.randomUUID()}"
         compose.onNodeWithTag("worldbooks.editor.name").performTextReplacement(name)
-        compose.onNodeWithTag("worldbooks.editor.entry.add").performClick()
+        scrollTo("worldbooks.editor.entry.add").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("worldbooks.editor.entry.fields").assertIsDisplayed()
         scrollTo("worldbooks.field.keys").performTextInput("白塔")
         scrollTo("worldbooks.field.content").performTextInput("UI_WORLD_CONTENT")
         scrollTo("worldbooks.editor.entry.add").performClick()
@@ -121,10 +201,46 @@ class WorldBooksUiDeviceTest {
             assertEquals(3, pending.items.size)
             assertEquals(1, pending.skipped.size)
             assertEquals(1, pending.conflicts)
-            compose.onNodeWithTag("worldbooks.import.policy.replace").performClick()
+            compose.onNodeWithTag("worldbooks.import.policy.keep_both").assertIsSelected()
+            val choice = "worldbooks.import.policy.replace"
+            compose.onNodeWithTag("worldbooks.import.preview").performScrollToNode(hasTestTag(choice))
+            compose.onNodeWithTag(choice).assertIsDisplayed().performClick()
+            compose.onNodeWithTag(choice).assertIsSelected()
+            compose.runOnIdle {
+                assertEquals(runtime.mobileagent.domain.worldbook.WorldBookConflictPolicy.REPLACE,
+                    vm.state.value.pendingImport!!.policy)
+            }
             val dmg = pending.items.first { it.name == "DMG-$id" }.key
-            compose.runOnIdle { vm.toggleImportItem(dmg) }
-            compose.runOnIdle { assertEquals(2, vm.state.value.pendingImport!!.writeCount) }
+            fun checkbox(key: String): SemanticsNodeInteraction {
+                val row = runtime.mobileagent.feature.worldbooks.WorldBookTestTags.importItem(key)
+                compose.onNodeWithTag("worldbooks.import.preview").performScrollToNode(hasTestTag(row))
+                return compose.onNode(isToggleable() and hasAnyAncestor(hasTestTag(row)))
+                    .performScrollTo().assertIsDisplayed()
+            }
+            val replacement = compose.runOnIdle {
+                vm.state.value.pendingImport!!.items.single {
+                    it.action == runtime.mobileagent.domain.worldbook.WorldBookBatchAction.REPLACE
+                }.key
+            }
+            // With two items checked both ways, the visible button must distinguish
+            // two creations from one creation plus one replacement.
+            checkbox(replacement).assertIsOn().performClick()
+            val createOnly = compose.activity.getString(runtime.mobileagent.feature.worldbooks.R.string.wb_import_confirm_count, 2)
+            compose.onNodeWithTag("worldbooks.import.confirm").assertTextContains(createOnly).assertIsDisplayed()
+            checkbox(replacement).assertIsOff().performClick()
+            checkbox(dmg).assertIsOn().performClick()
+            checkbox(dmg).assertIsOff()
+            compose.runOnIdle {
+                val plan = vm.state.value.pendingImport!!
+                assertEquals(2, plan.writeCount)
+                assertEquals(1, plan.items.count {
+                    it.selected && it.action == runtime.mobileagent.domain.worldbook.WorldBookBatchAction.REPLACE
+                })
+            }
+            val expected = compose.activity.getString(
+                runtime.mobileagent.feature.worldbooks.R.string.wb_import_with_replacements, 2, 1,
+            )
+            compose.onNodeWithTag("worldbooks.import.confirm").assertTextContains(expected).assertIsDisplayed()
             // Evidence only: Compose cannot capture dialog windows below API 28.
             if (android.os.Build.VERSION.SDK_INT >= 28) File(compose.activity.cacheDir, "worldbooks-batch-import.png").outputStream().use {
                 compose.onNodeWithTag("worldbooks.import.dialog").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)

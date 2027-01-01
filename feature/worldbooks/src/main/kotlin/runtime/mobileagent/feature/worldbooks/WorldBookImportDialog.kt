@@ -4,7 +4,11 @@
 package runtime.mobileagent.feature.worldbooks
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -33,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import runtime.mobileagent.domain.worldbook.WorldBookBatchAction
 import runtime.mobileagent.domain.worldbook.WorldBookConflictPolicy
 import runtime.mobileagent.domain.worldbook.WorldBookFileSkip
@@ -48,14 +53,17 @@ import runtime.mobileagent.domain.worldbook.WorldBookFileSkip
 @Composable
 internal fun WorldBookImportDialog(import: WorldBookImportUi, actions: WorldBooksActions) {
     val batch = import.isBatch()
+    val replacements = import.items.count { it.selected && it.action == WorldBookBatchAction.REPLACE }
     AlertDialog(
         onDismissRequest = actions.onCancelImport,
-        modifier = Modifier.testTag(WorldBookTestTags.IMPORT_DIALOG),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth()
+            .testTag(WorldBookTestTags.IMPORT_DIALOG),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         title = { Text(stringResource(R.string.wb_import_title)) },
         text = {
-            LazyColumn(Modifier.heightIn(max = 440.dp)) {
-                item(key = "summary") { ImportSummary(import, batch) }
+            LazyColumn(Modifier.heightIn(max = 440.dp).testTag("worldbooks.import.preview")) {
                 if (import.conflicts > 0) item(key = "policy") { ImportPolicy(import, actions) }
+                item(key = "summary") { ImportSummary(import, batch) }
                 if (import.writeCount > 0) item(key = "storage") { ImportStorage(import) }
                 if (batch) {
                     items(import.items, key = { "item:" + it.key }) { item -> ImportItemRow(item, actions) }
@@ -83,7 +91,13 @@ internal fun WorldBookImportDialog(import: WorldBookImportUi, actions: WorldBook
                 enabled = import.canConfirm,
                 modifier = Modifier.testTag(WorldBookTestTags.IMPORT_CONFIRM),
             ) {
-                Text(if (batch) stringResource(R.string.wb_import_confirm_count, import.writeCount) else stringResource(R.string.wb_import))
+                Text(
+                    when {
+                        replacements > 0 -> stringResource(R.string.wb_import_with_replacements, import.writeCount, replacements)
+                        batch -> stringResource(R.string.wb_import_confirm_count, import.writeCount)
+                        else -> stringResource(R.string.wb_import)
+                    },
+                )
             }
         },
         dismissButton = {
@@ -121,25 +135,27 @@ private fun ImportSummary(import: WorldBookImportUi, batch: Boolean) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImportPolicy(import: WorldBookImportUi, actions: WorldBooksActions) {
-    Column(Modifier.padding(top = 10.dp)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
         Text(stringResource(R.string.wb_import_conflicts, import.conflicts), style = MaterialTheme.typography.titleSmall)
-        WorldBookConflictPolicy.entries.forEach { policy ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .selectable(import.policy == policy, role = Role.RadioButton) { actions.onImportPolicy(policy) }
-                    .padding(vertical = 2.dp)
-                    .testTag(WorldBookTestTags.importPolicy(policy)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = import.policy == policy, onClick = null)
-                Column(Modifier.padding(start = 8.dp)) {
-                    Text(stringResource(policyLabel(policy)), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(policyHint(policy)), style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            WorldBookConflictPolicy.entries.forEach { policy ->
+                Row(
+                    modifier = Modifier.heightIn(min = 48.dp)
+                        .testTag(WorldBookTestTags.importPolicy(policy))
+                        .selectable(import.policy == policy, role = Role.RadioButton) { actions.onImportPolicy(policy) }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = import.policy == policy, onClick = null)
+                    Text(stringResource(policyLabel(policy)), Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
+        Text(stringResource(policyHint(import.policy)), style = MaterialTheme.typography.bodySmall)
     }
 }
 

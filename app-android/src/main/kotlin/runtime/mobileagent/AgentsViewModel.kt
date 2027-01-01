@@ -409,6 +409,7 @@ class AgentsViewModel internal constructor(
     private var pendingFullDeviceDraft: FullDeviceDraft? = null
     private val authorityPort = settingsAuthorityPort(app)
     private var editorSessionToken: Long = 0L
+    internal val setupReturn = AgentSetupReturn()
     internal val characterImports = CharacterCardImportController(app, viewModelScope,
         owner = { editorSessionToken }, eligible = { canImportCharacterCard(state.value, saving.value) },
         applyDraft = { name, prompt, card, book, mode ->
@@ -457,6 +458,7 @@ class AgentsViewModel internal constructor(
         if (saving.value) return
         if (state.value.editorDirty) return
         if (app.container.agents.getOverview(id) == null) return
+        setupReturn.clear()
         characterImports.cancel()
         editorSessionToken += 1L
         pendingWorkspaceDraft = null
@@ -480,6 +482,7 @@ class AgentsViewModel internal constructor(
         if (saving.value) return
         val target = resolveAgentEditorTarget(id, savedStateHandle, EDITOR_ID_KEY, app.container.agents::getOverview)
             as? AgentEditorTarget.Open ?: return
+        setupReturn.clear()
         characterImports.cancel()
         editorSessionToken += 1L
         pendingWorkspaceDraft = null
@@ -533,6 +536,7 @@ class AgentsViewModel internal constructor(
     }
     fun closeEditor() {
         if (saving.value) return
+        setupReturn.clear()
         characterImports.cancel()
         editorSessionToken += 1L
         editorBaseline = null
@@ -632,19 +636,10 @@ class AgentsViewModel internal constructor(
 
     private data class SaveResult(val agentId: String, val workspaceUpdated: Boolean)
 
-    private val setupResult = mutableStateOf<String?>(null)
-    internal val configuredAgentId: String? get() = setupResult.value
-
-    internal fun consumeSetupResult(expected: String): Boolean {
-        if (expected != setupResult.value) return false
-        setupResult.value = null
-        return true
-    }
-
-    /** The write and its one-shot result outlive a configuration change in the editor. */
-    fun save(returnToChat: Boolean = false) {
+    fun save() {
+        val owner = editorSessionToken
         viewModelScope.launch {
-            if (saveAndAwait() && returnToChat) setupResult.value = state.value.selectedAgentId
+            if (saveAndAwait()) setupReturn.saved(owner, state.value.selectedAgentId)
         }
     }
 

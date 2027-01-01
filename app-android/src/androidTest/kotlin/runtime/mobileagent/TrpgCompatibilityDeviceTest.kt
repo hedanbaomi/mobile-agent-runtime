@@ -3,6 +3,8 @@
 
 package runtime.mobileagent
 
+import android.os.Looper
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -19,6 +21,10 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -33,6 +39,8 @@ import runtime.mobileagent.skills.ToolCall
 import runtime.mobileagent.ui.AppThemeMode
 import runtime.mobileagent.ui.MobileAgentTheme
 import runtime.mobileagent.ui.TrpgChatBar
+import runtime.mobileagent.ui.TrpgSessionUiCallbacks
+import runtime.mobileagent.ui.mutateTrpgUi
 
 /** Real Chat VM, repositories, RunTools and both HTTP protocols; no external provider. */
 class TrpgCompatibilityDeviceTest {
@@ -132,6 +140,68 @@ class TrpgCompatibilityDeviceTest {
             val updated = checkNotNull(c.agents.get(createdId))
             assertEquals("TRPG KP VM Updated", updated.name)
             assertEquals(AgentMode.TRPG, updated.mode)
+        }
+
+    @Test fun databaseWritesStayOffMainAndPublishReceiptsAndConflictsOnMain() =
+        fixture(ApiFormat.OPENAI_COMPATIBLE) { app, _, chat ->
+            val c = app.container
+            val pending = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val finished = CountDownLatch(1)
+            val callbacks = CopyOnWriteArrayList<Pair<String, Boolean>>()
+            fun observe(phase: String) {
+                callbacks += phase to (Looper.myLooper() === Looper.getMainLooper())
+            }
+            val ui = TrpgSessionUiCallbacks(
+                session = { observe("session-${it.revision}") },
+                view = { observe("view-${it.session.revision}") },
+                error = { observe(if (it == null) "clear" else "error") },
+                saving = { observe("saving-$it") },
+            )
+            val initial = c.trpg.get(chat)
+            val next = initial.state.copy(scene = "Library")
+            compose.setContent {
+                LaunchedEffect(Unit) {
+                    try {
+                        mutateTrpgUi(c, chat, false, ui, onCommitted = { observe("commit") }) {
+                            observe("write")
+                            pending.countDown()
+                            check(resume.await(10, TimeUnit.SECONDS))
+                            c.trpg.update(chat, initial.revision, next)
+                        }
+                        try {
+                            mutateTrpgUi(c, chat, false, ui, onCommitted = { observe("unexpected") }) {
+                                observe("stale")
+                                c.trpg.update(chat, initial.revision, initial.state)
+                            }
+                            fail("Expected a revision conflict")
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            // The callback order and the unchanged database below check the rejection.
+                        }
+                    } finally {
+                        finished.countDown()
+                    }
+                }
+            }
+            try {
+                compose.waitUntil(5_000) { pending.count == 0L }
+            } finally {
+                resume.countDown()
+            }
+            compose.waitUntil(10_000) { finished.count == 0L }
+            assertEquals(next, c.trpg.get(chat).state)
+            assertEquals(2L, c.trpg.get(chat).revision)
+            assertEquals(
+                listOf(
+                    "saving-true" to true, "clear" to true, "write" to false, "commit" to true,
+                    "session-2" to true, "view-2" to true, "saving-false" to true,
+                    "saving-true" to true, "clear" to true, "stale" to false,
+                    "view-2" to true, "error" to true, "saving-false" to true,
+                ),
+                callbacks.toList(),
+            )
         }
 
     @Test fun trpgChatBarSheetAndDiceRollerRespectSnapshotModeAndCas() =

@@ -1,0 +1,22 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="trpg_new_current">当前值</string>
+    <string name="trpg_new_max">上限（可空）</string>
+    <string name="trpg_new_name">自定义数值名</string>
+    <string name="trpg_new_plus">添加到草稿</string>
+    <string name="trpg_new_save">添加并保存</string>
+    <string name="trpg_new_clear">清空本行</string>
+    <string name="trpg_new_missing">请填写数值名，或清空本行。</string>
+    <string name="trpg_new_duplicate">这个名称已被使用，请换一个。</string>
+    <string name="trpg_new_invalid_current">当前值须为 −1,000,000 到 1,000,000 之间的整数。</string>
+    <string name="trpg_new_invalid_max">上限可以留空，或填写 0 到 1,000,000 之间的整数。</string>
+    <string name="trpg_new_full">最多可保存 32 项。请先移除一项，或清空新填的一行。</string>
+    <string name="trpg_new_failure">请检查数值和角色卡总长度。当前输入已保留。</string>
+    <string name="trpg_refresh_retry">读取状态失败，点此重试</string>
+    <string name="trpg_stat_edit">%1$s 当前 %2$s，点击输入绝对值或增减量</string>
+    <string name="trpg_stat_decrease">将%1$s减一</string>
+    <string name="trpg_stat_increase">将%1$s加一</string>
+    <string name="trpg_stat_remove">从草稿移除%1$s</string>
+    <string name="trpg_journal_cached_retry">日志刷新失败，当前显示上次读取的记录。点此重试</string>
+</resources>

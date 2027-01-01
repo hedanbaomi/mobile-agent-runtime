@@ -10,7 +10,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import runtime.mobileagent.R
 import runtime.mobileagent.domain.trpg.TrpgEvent
 import runtime.mobileagent.domain.trpg.TrpgEventKind
 import runtime.mobileagent.domain.trpg.trpgTurnResourceChanges
@@ -21,18 +23,37 @@ internal fun TrpgJournalDialog(
     chinese: Boolean, error: String?, hasMore: Boolean,
     onUndo: (String) -> Unit, onLoadEarlier: () -> Unit, onDismiss: () -> Unit,
     latestTurn: List<TrpgEvent> = emptyList(),
+    retryRefresh: (() -> Unit)? = null,
+    retryPending: Boolean = false,
+    pageFailed: Boolean = false,
 ) {
-    AlertDialog(
+    TrpgRecordDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("trpg.journal.dialog"),
         title = { Text(if (chinese) "跑团日志" else "Campaign journal") },
         text = {
             Column {
-                Text(if (chinese) "骰点与结算会自动保存。撤销保留记录；只撤销最近一次状态变更。"
-                    else "Rolls and settlements are saved. Undo keeps history and reverses only the latest state change.",
-                    style = MaterialTheme.typography.bodySmall)
+                if (retryRefresh != null) {
+                    TextButton(
+                        onClick = retryRefresh,
+                        enabled = !retryPending && !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("trpg.refresh.retry"),
+                    ) {
+                        AppLocalizedResources(if (chinese) "zh-CN" else "en-US") {
+                            Text(stringResource(R.string.trpg_journal_cached_retry))
+                        }
+                    }
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 480.dp).testTag("trpg.journal.events"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        Text(if (chinese) "骰点与结算会自动保存。撤销保留记录；只撤销最近一次状态变更。"
+                            else "Rolls and settlements are saved. Undo keeps history and reverses only the latest state change.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     if (latestTurn.isNotEmpty()) item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag("trpg.journal.turn_summary")) {
                             Text(if (chinese) "最近一轮 · ${latestTurn.size} 次结算" else "Latest turn · ${latestTurn.size} settlements", style = MaterialTheme.typography.titleSmall)
@@ -54,15 +75,20 @@ internal fun TrpgJournalDialog(
                                 if (event.changedFields.isNotEmpty()) Text(event.changedFields.joinToString(" · ") { trpgFieldLabel(it, chinese) },
                                     style = MaterialTheme.typography.bodySmall)
                                 if (event.id == undoableId) OutlinedButton(
-                                    onClick = { onUndo(event.id) }, enabled = writable && !busy,
+                                    onClick = { onUndo(event.id) }, enabled = writable && !busy && retryRefresh == null,
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("trpg.journal.undo"),
                                 ) { Text(if (chinese) "撤销此变更" else "Undo this change") }
                             }
                         }
                     }
                     if (hasMore) item {
-                        TextButton(onClick = onLoadEarlier, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (chinese) "查看更早记录" else "Load earlier events")
+                        TextButton(onClick = onLoadEarlier, enabled = !busy && retryRefresh == null, modifier = Modifier.fillMaxWidth()) {
+                            val label = when {
+                                !pageFailed -> if (chinese) "查看更早记录" else "Load earlier events"
+                                chinese -> "读取失败，重试加载更早记录"
+                                else -> "Could not load earlier events. Retry"
+                            }
+                            Text(label)
                         }
                     }
                 }

@@ -3,12 +3,13 @@
 
 package runtime.mobileagent.ui
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -16,9 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +26,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -37,17 +36,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import runtime.mobileagent.R
 import runtime.mobileagent.domain.trpg.TrpgResource
 import runtime.mobileagent.domain.trpg.TrpgRuleset
 import runtime.mobileagent.domain.trpg.TrpgSession
@@ -63,6 +66,7 @@ internal fun TrpgStateSheetDialog(
     conflictMessage: String?,
     chinese: Boolean,
     onSave: (Long, TrpgState) -> Unit,
+    retryRefresh: (() -> Unit)?,
     onReloadLatest: suspend () -> TrpgSession,
     onDismiss: () -> Unit,
 ) {
@@ -73,16 +77,47 @@ internal fun TrpgStateSheetDialog(
     var reloading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
-    var newResName by remember { mutableStateOf("") }
-    var newResCur by remember { mutableStateOf("10") }
-    var newResMax by remember { mutableStateOf("10") }
+    val language = if (chinese) "zh-CN" else "en-US"
+    var input by remember(session.conversationId) { mutableStateOf(TrpgResourceInput()) }
+    var inputIssue by remember(session.conversationId) { mutableStateOf<TrpgInputIssue?>(null) }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    fun editInput(next: TrpgResourceInput) {
+        input = next
+        inputIssue = null
+    }
+
+    fun validatedDraft(): TrpgState? = try {
+        TrpgStateValidation.validate(draft)
+        draft
+    } catch (invalid: IllegalArgumentException) {
+        localError = invalid.message
+        null
+    }
+
+    // The row is still editable until the write succeeds. Do not append it to draft on
+    // a direct save, or a failed write followed by a retry would add the same row twice.
+    fun withInput(): TrpgState? = try {
+        addTrpgResource(draft, input.name, input.current, input.maximum)
+    } catch (_: IllegalArgumentException) {
+        tab = 0
+        inputIssue = input.explainRejection(draft)
+        localError = null
+        null
+    }
+
+    TrpgRecordDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("trpg.sheet.dialog"),
         title = {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // Before Android 9 the first focusable text box can open the IME as the
+            // sheet appears. Start at the heading, without stealing focus on edits.
+            val title = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                val initial = remember { FocusRequester() }
+                LaunchedEffect(initial) { initial.requestFocus() }
+                Modifier.focusRequester(initial).focusable()
+            } else Modifier
+            Row(title.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = if (chinese) "📜 跑团角色卡与状态板" else "📜 TRPG Sheet & Campaign State",
                     style = MaterialTheme.typography.titleMedium,
@@ -104,6 +139,7 @@ internal fun TrpgStateSheetDialog(
                     .heightIn(max = 540.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                retryRefresh?.let { TrpgRefreshRetry(chinese, it) }
                 conflictMessage?.let { msg ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -126,6 +162,7 @@ internal fun TrpgStateSheetDialog(
                                             require(latest.conversationId == session.conversationId)
                                             expectedRevision = latest.revision
                                             draft = latest.state
+                                            inputIssue = null
                                             localError = null
                                         } catch (cancel: CancellationException) {
                                             throw cancel
@@ -144,9 +181,15 @@ internal fun TrpgStateSheetDialog(
                         }
                     }
                 }
-                localError?.let { err ->
-                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.testTag("trpg.sheet.error"))
+                val issue = inputIssue
+                if (issue != null || localError != null) {
+                    AppLocalizedResources(language) {
+                        Text(
+                            issue?.let { stringResource(it.message) } ?: localError.orEmpty(),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("trpg.sheet.error"),
+                        )
+                    }
                 }
                 // Keep rejection feedback and Reload visible while long forms scroll.
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
@@ -177,12 +220,18 @@ internal fun TrpgStateSheetDialog(
                             draft = draft,
                             writable = writable && !saving && !reloading,
                             chinese = chinese,
-                            newResName = newResName,
-                            newResCur = newResCur,
-                            newResMax = newResMax,
-                            onDraftChange = { draft = it; localError = null },
-                            onNewResChange = { n, c, m -> newResName = n; newResCur = c; newResMax = m },
-                            onError = { localError = it },
+                            input = input,
+                            inputIssue = inputIssue,
+                            onDraftChange = { draft = it; localError = null; inputIssue = null },
+                            onInputChange = ::editInput,
+                            onAdd = {
+                                withInput()?.let { next ->
+                                    draft = next
+                                    editInput(TrpgResourceInput())
+                                    localError = null
+                                }
+                            },
+                            onError = { localError = it; inputIssue = null },
                         )
                         1 -> TrpgCharacterSheetTab(
                             draft = draft,
@@ -201,19 +250,25 @@ internal fun TrpgStateSheetDialog(
             }
         },
         confirmButton = {
+            val keyboard = LocalSoftwareKeyboardController.current
+            val focus = LocalFocusManager.current
             Button(
                 onClick = {
-                    runCatching { TrpgStateValidation.validate(draft) }
-                        .onSuccess {
-                            localError = null
-                            onSave(expectedRevision, draft)
-                        }
-                        .onFailure { localError = it.message }
+                    keyboard?.hide()
+                    focus.clearFocus(force = true)
+                    val next = if (input.pending) withInput() else validatedDraft()
+                    if (next != null) {
+                        inputIssue = null
+                        localError = null
+                        onSave(expectedRevision, next)
+                    }
                 },
                 enabled = writable && !saving && !reloading,
                 modifier = Modifier.testTag("trpg.sheet.save"),
             ) {
-                Text(if (chinese) "保存状态" else "Save State")
+                if (input.pending) {
+                    AppLocalizedResources(language) { Text(stringResource(R.string.trpg_new_save)) }
+                } else Text(if (chinese) "保存状态" else "Save State")
             }
         },
         dismissButton = {
@@ -230,21 +285,15 @@ private fun TrpgOverviewTab(
     draft: TrpgState,
     writable: Boolean,
     chinese: Boolean,
-    newResName: String,
-    newResCur: String,
-    newResMax: String,
+    input: TrpgResourceInput,
+    inputIssue: TrpgInputIssue?,
     onDraftChange: (TrpgState) -> Unit,
-    onNewResChange: (String, String, String) -> Unit,
+    onInputChange: (TrpgResourceInput) -> Unit,
+    onAdd: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val resourceKeyboardActions = KeyboardActions(onDone = { keyboard?.hide(); focus.clearFocus() })
     // Manual resource edit is draft-only; invalid input keeps the dialog and the draft intact.
     var editingResource by remember { mutableStateOf<TrpgResource?>(null) }
-    var editText by remember { mutableStateOf("") }
-    var editAsDelta by remember { mutableStateOf(false) }
-    var editError by remember { mutableStateOf<String?>(null) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TrpgRuleset.entries.forEach { ruleset ->
             FilterChip(
@@ -316,203 +365,41 @@ private fun TrpgOverviewTab(
             )
         }
     }
-    draft.resources.forEachIndexed { idx, res ->
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+    AppLocalizedResources(if (chinese) "zh-CN" else "en-US") {
+        draft.resources.forEachIndexed { index, resource ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(res.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TextButton(
-                    onClick = {
+                TrpgStatControls(
+                    resource, writable,
+                    onEdit = { editingResource = resource },
+                    onAdjust = { delta ->
                         val updated = draft.resources.toMutableList()
-                        updated[idx] = adjustTrpgResource(res, -1)
+                        updated[index] = adjustTrpgResource(resource, delta)
                         onDraftChange(draft.copy(resources = updated))
                     },
-                    enabled = writable,
-                ) { Text("-1") }
-                TextButton(
-                    onClick = {
-                        editingResource = res
-                        editText = res.current.toString()
-                        editAsDelta = false
-                        editError = null
+                    onRemove = {
+                        onDraftChange(draft.copy(resources = draft.resources.filterIndexed { i, _ -> i != index }))
                     },
-                    enabled = writable,
-                    contentPadding = PaddingValues(horizontal = 6.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                        .testTag("trpg.sheet.res.value.${res.name}")
-                        .semantics {
-                            contentDescription = if (chinese) {
-                                "${res.name} 当前 ${res.current}，点击输入绝对值或增减量"
-                            } else {
-                                "${res.name} current ${res.current}; tap to enter an absolute value or adjustment"
-                            }
-                        },
-                ) {
-                    Text(
-                        text = "${res.current}${res.maximum?.let { "/$it" }.orEmpty()}",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                TextButton(
-                    onClick = {
-                        val updated = draft.resources.toMutableList()
-                        updated[idx] = adjustTrpgResource(res, 1)
-                        onDraftChange(draft.copy(resources = updated))
-                    },
-                    enabled = writable,
-                ) { Text("+1") }
-                TextButton(
-                    onClick = {
-                        onDraftChange(draft.copy(resources = draft.resources.filterIndexed { i, _ -> i != idx }))
-                    },
-                    enabled = writable,
-                    modifier = Modifier.testTag("trpg.sheet.res.remove.${res.name}"),
-                ) { Text("✕") }
+                )
             }
         }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-            value = newResName,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = resourceKeyboardActions,
-            onValueChange = { onNewResChange(it.take(64), newResCur, newResMax) },
-            enabled = writable,
-            singleLine = true,
-            label = { Text(if (chinese) "自定义数值名" else "Custom Stat") },
-            modifier = Modifier.fillMaxWidth().testTag("trpg.sheet.res.new_name"),
+        TrpgResourceRow(
+            input, inputIssue, writable, draft.resources.size < 32, onInputChange, onAdd,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = newResCur,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = resourceKeyboardActions,
-                onValueChange = { onNewResChange(newResName, it, newResMax) },
-                enabled = writable,
-                singleLine = true,
-                label = { Text(if (chinese) "当前" else "Cur") },
-                modifier = Modifier.weight(1f).testTag("trpg.sheet.res.new_cur"),
-            )
-            OutlinedTextField(
-                value = newResMax,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = resourceKeyboardActions,
-                onValueChange = { onNewResChange(newResName, newResCur, it) },
-                enabled = writable,
-                singleLine = true,
-                label = { Text(if (chinese) "上限(可空)" else "Max(opt)") },
-                modifier = Modifier.weight(1f).testTag("trpg.sheet.res.new_max"),
-            )
-            OutlinedButton(
-                onClick = {
-                    runCatching { addTrpgResource(draft, newResName, newResCur, newResMax) }
-                        .onSuccess { next ->
-                            onDraftChange(next)
-                            onNewResChange("", "10", "10")
-                        }.onFailure {
-                            onError(if (chinese) "请填写唯一的资源名与范围内整数；上限只能留空或填写有效整数。" else
-                                "Use a unique name and in-range integers; maximum must be blank or a valid integer.")
-                        }
-                },
-                enabled = writable && draft.resources.size < 32,
-                modifier = Modifier.testTag("trpg.sheet.res.add"),
-            ) { Text("+") }
-        }
     }
     editingResource?.let { resource ->
-        AlertDialog(
-            onDismissRequest = { editingResource = null },
-            modifier = Modifier.testTag("trpg.sheet.res.value.dialog"),
-            title = { Text(if (chinese) "编辑 ${resource.name}" else "Edit ${resource.name}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (chinese) "当前值 ${resource.current}${resource.maximum?.let { "/$it" }.orEmpty()}"
-                        else "Current ${resource.current}${resource.maximum?.let { "/$it" }.orEmpty()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !editAsDelta,
-                            onClick = { if (editAsDelta) editText = resource.current.toString(); editAsDelta = false; editError = null },
-                            enabled = writable,
-                            label = { Text(if (chinese) "设为绝对值" else "Set value") },
-                            modifier = Modifier.testTag("trpg.sheet.res.value.mode.set"),
-                        )
-                        FilterChip(
-                            selected = editAsDelta,
-                            onClick = { if (!editAsDelta) editText = "0"; editAsDelta = true; editError = null },
-                            enabled = writable,
-                            label = { Text(if (chinese) "增减量" else "Adjust") },
-                            modifier = Modifier.testTag("trpg.sheet.res.value.mode.delta"),
-                        )
-                    }
-                    OutlinedTextField(
-                        value = editText,
-                        onValueChange = { editText = it; editError = null },
-                        enabled = writable,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = resourceKeyboardActions,
-                        label = {
-                            Text(
-                                if (editAsDelta) {
-                                    if (chinese) "增减量（如 -3）" else "Delta (e.g. -3)"
-                                } else {
-                                    if (chinese) "绝对值（-1000000..1000000）" else "Value (-1000000..1000000)"
-                                },
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("trpg.sheet.res.value.input"),
-                    )
-                    editError?.let { message ->
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.testTag("trpg.sheet.res.value.error"),
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val next = resolveTrpgResourceValue(resource.current, editText, editAsDelta)
-                        if (next == null) {
-                            editError = if (chinese) {
-                                "请输入整数；调整后的值必须在 -1000000 到 1000000 之间。"
-                            } else {
-                                "Enter an integer; the resulting value must be between -1000000 and 1000000."
-                            }
-                        } else {
-                            onDraftChange(
-                                draft.copy(resources = draft.resources.map {
-                                    if (it.name == resource.name) it.copy(current = next) else it
-                                }),
-                            )
-                            editingResource = null
-                            editError = null
-                        }
-                    },
-                    enabled = writable,
-                    modifier = Modifier.testTag("trpg.sheet.res.value.apply"),
-                ) { Text(if (chinese) "应用" else "Apply") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { editingResource = null },
-                    modifier = Modifier.testTag("trpg.sheet.res.value.cancel"),
-                ) { Text(if (chinese) "取消" else "Cancel") }
+        TrpgResourceValueDialog(
+            resource = resource, writable = writable, chinese = chinese,
+            onDismiss = { editingResource = null },
+            onApply = { next ->
+                onDraftChange(draft.copy(resources = draft.resources.map {
+                    if (it.name == resource.name) it.copy(current = next) else it
+                }))
+                editingResource = null
             },
         )
     }

@@ -41,12 +41,28 @@ class TrpgJournalDeviceTest {
         compose.waitForIdle()
         compose.runOnIdle { shown = true }
         awaitBar()
+        // The compact toolbar opens the full sheet to keep room for the transcript.
+        val compact = compose.onAllNodes(hasTestTag("trpg.chat.toggle_hud") and hasText("查看数据"))
+            .fetchSemanticsNodes().isNotEmpty()
         node("trpg.chat.toggle_hud").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithTag("trpg.chat.hud_body").fetchSemanticsNodes().isNotEmpty() }
-        node("trpg.chat.last_roll").performScrollTo().assertTextContains(roll.title)
+        if (compact) {
+            node("trpg.sheet.dialog").assertIsDisplayed()
+            node("trpg.sheet.revision").assertTextContains("Rev #3")
+            node("trpg.sheet.res.value.HP").performScrollTo().assertIsDisplayed()
+            node("trpg.sheet.close").performClick()
+            node("trpg.chat.hud_body").assertDoesNotExist()
+        } else {
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag("trpg.chat.hud_body").fetchSemanticsNodes().isNotEmpty() }
+            node("trpg.chat.last_roll").performScrollTo().assertTextContains(roll.title)
+        }
         node("trpg.chat.more").performClick()
-        node("trpg.chat.open_journal").performClick()
-        node("trpg.journal.undo").performScrollTo().performClick()
+        node("trpg.chat.open_journal").performScrollTo().performClick()
+        val events = node("trpg.journal.events")
+        val rollLabel = "#${roll.revision} · ${roll.title}"
+        events.performScrollToNode(hasText(rollLabel))
+        compose.onNodeWithText(rollLabel).assertIsDisplayed()
+        events.performScrollToNode(hasTestTag("trpg.journal.undo"))
+        node("trpg.journal.undo").performScrollTo().assertIsDisplayed().performClick()
         awaitRevision(4)
         assertEquals(10, app.container.trpg.get(chat).state.resources.single().current)
         assertEquals(roll, app.container.trpg.events(chat).single { it.kind == TrpgEventKind.ROLL })
@@ -68,6 +84,40 @@ class TrpgJournalDeviceTest {
         node("trpg.sheet.save").performClick()
         awaitRevision(2)
         assertEquals(TrpgResource("HP", -4, 12), app.container.trpg.get(chat).state.resources.single())
+    }
+
+    @Test fun adjustmentPreviewSurvivesLanguageChangeAndOnlyAppliesAValidDraft() {
+        val resource = TrpgResource("HP " + "Long name ".repeat(5), 10, 12)
+        var chinese by mutableStateOf(false)
+        val applied = mutableListOf<Int>()
+        compose.setContent {
+            MobileAgentTheme {
+                runtime.mobileagent.ui.TrpgResourceValueDialog(
+                    resource, writable = true, chinese = chinese, onDismiss = {},
+                    onApply = { applied += it },
+                )
+            }
+        }
+        node("trpg.sheet.res.value.mode.delta").performScrollTo().performClick()
+        val input = node("trpg.sheet.res.value.input")
+        input.performScrollTo().performTextReplacement("-14")
+        val preview = node("trpg.sheet.res.value.preview")
+        preview.performScrollTo().assertTextContains("10/12 → -4/12", substring = true)
+        compose.runOnIdle {
+            assertTrue(applied.isEmpty())
+            chinese = true
+        }
+        preview.assertTextContains("应用后", substring = true)
+        input.assertTextContains("-14")
+        input.performScrollTo().performTextReplacement("1000000")
+        node("trpg.sheet.res.value.apply").performClick()
+        node("trpg.sheet.res.value.error").assertIsDisplayed().assertTextContains("请输入整数", substring = true)
+        input.assertTextContains("1000000")
+        compose.runOnIdle { assertTrue(applied.isEmpty()) }
+        input.performScrollTo().performTextReplacement("-14")
+        node("trpg.sheet.res.value.error").assertDoesNotExist()
+        node("trpg.sheet.res.value.apply").performClick()
+        compose.runOnIdle { assertEquals(listOf(-4), applied) }
     }
 
     private fun fixture(damage: Boolean = false) {

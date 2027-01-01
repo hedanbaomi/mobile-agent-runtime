@@ -36,6 +36,9 @@ HOST_FILES = (
     'app-android/src/main/kotlin/runtime/mobileagent/AgentEditorIssue.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/RootAgentGrantGuards.kt',
     'app-android/src/main/kotlin/runtime/mobileagent/ChatHistoryReader.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/ui/TrpgResourceValueDialog.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/ui/TrpgResourceRow.kt',
+    'app-android/src/main/kotlin/runtime/mobileagent/ui/TrpgSessionDisplay.kt',
 )
 
 def presentation_modules(root):

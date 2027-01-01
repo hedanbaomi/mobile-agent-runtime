@@ -10,6 +10,25 @@ import unittest
 
 
 class DeviceRunnerTest(unittest.TestCase):
+    def test_empty_selection_fails_before_installing_or_moving_prior_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root / 'tools').mkdir()
+            shutil.copyfile(pathlib.Path(__file__).with_name('run-device-suite'), root / 'tools/run-device-suite')
+            previous = root / 'app-android/build/reports/device-evidence/last-run'
+            previous.parent.mkdir(parents=True)
+            previous.write_text('original', encoding='utf-8')
+            (root / 'tools/fixture.sh').write_text(
+                'python3() { echo "  "; }\nsource "${0%/*}/run-device-suite"\n', encoding='utf-8', newline='\n'
+            )
+            result = subprocess.run(
+                ['bash', f'{root.name}/tools/fixture.sh', 'nightly', 'Debug'],
+                cwd=root.parent, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+            self.assertIn('no test groups selected', result.stderr)
+            self.assertEqual('original', previous.read_text(encoding='utf-8'))
+
     def test_failed_second_invocation_cannot_reuse_first_groups_xml(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
@@ -22,6 +41,8 @@ class DeviceRunnerTest(unittest.TestCase):
                 'bin/adb': '#!/usr/bin/env bash\nexit 0\n',
                 'gradlew': '''#!/usr/bin/env bash
 if [[ -f first-done ]]; then exit 23; fi
+# A real child process can drain stdin before returning success.
+cat > first-stdin
 touch first-done
 mkdir -p app-android/build/outputs/androidTest-results/connected
 printf '<testsuite><testcase classname="fresh.Class" name="ok"/></testsuite>' > app-android/build/outputs/androidTest-results/connected/TEST-fresh.xml
@@ -34,6 +55,7 @@ printf '<testsuite><testcase classname="fresh.Class" name="ok"/></testsuite>' > 
             result = subprocess.run(['bash', '-c', 'export PATH="$PWD/bin:$PATH"; bash tools/run-device-suite full Review'],
                                     cwd=root, capture_output=True, text=True, timeout=30)
             self.assertEqual(23, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(b"", (root / "first-stdin").read_bytes())
             evidence = next((root / 'app-android/build/reports/device-evidence').iterdir())
             first = evidence / 'full-Review-1'
             second = evidence / 'full-Review-2'

@@ -447,6 +447,60 @@ class AaptXmltreeClassicValueRegressionTest(unittest.TestCase):
                 self.assertEqual(expected, debuggable)
 
 
+class PrebuiltGroupIsolationTest(unittest.TestCase):
+    def test_adb_cannot_read_the_next_group_from_stdin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools = root / "tools"
+            tools.mkdir()
+            (tools / "run-device-suite").write_bytes(SCRIPT_PATH.read_bytes())
+            (tools / "verify_test_selection.py").write_text(
+                'print("fresh.Class")\nprint("second.Class")\nprint("last.Class")\n', encoding="utf-8"
+            )
+            write_apk(root / "app-debug.apk", build_binary_axml("runtime.mobileagent", debuggable=True))
+            write_apk(
+                root / "app-debug-androidTest.apk",
+                build_binary_axml(
+                    "runtime.mobileagent.test",
+                    debuggable=True,
+                    instrumentation=("runtime.mobileagent.PythonRuntimeDeviceTestRunner", "runtime.mobileagent"),
+                ),
+            )
+            # No device is involved. Both shell commands deliberately read until EOF.
+            command = r"""
+adb() {
+    if [[ $3 == install ]]; then echo Success; return; fi
+    [[ $3 == shell ]] || return 1
+    cat >> consumed
+    if [[ $4 == pm ]]; then echo Success; return; fi
+    [[ $4 == am && $9 == class ]] || return 1
+    for result in 1 0; do
+        echo "INSTRUMENTATION_STATUS: class=${10}"
+        echo "INSTRUMENTATION_STATUS: test=example"
+        echo "INSTRUMENTATION_STATUS: current=1"
+        echo "INSTRUMENTATION_STATUS: numtests=1"
+        echo "INSTRUMENTATION_STATUS_CODE: $result"
+    done
+    printf 'INSTRUMENTATION_RESULT: stream=\nOK (1 test)\n\nINSTRUMENTATION_CODE: -1\n'
+}
+source "${0%/*}/run-device-suite"
+"""
+            (tools / "fixture.sh").write_text(command, encoding="utf-8", newline="\n")
+            proc = subprocess.run(
+                ["bash", f"{root.name}/tools/fixture.sh", "full", "Debug", "--prebuilt-apk-dir", root.name],
+                cwd=root.parent, text=True, capture_output=True, timeout=45,
+                env={**os.environ, "ANDROID_SERIAL": "fixture-only", "MAR_DISABLE_DEFAULT_SDK_PROBE": "1"},
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            evidence = root / "app-android/build/reports/device-evidence"
+            reports = sorted(evidence.glob("invocation.*/*/connected/TEST-*.xml"))
+            self.assertEqual(
+                ["fresh.Class", "second.Class", "last.Class"],
+                [ET.parse(p).find("testcase").attrib["classname"] for p in reports],
+            )
+            self.assertEqual(b"", (root / "consumed").read_bytes())
+
+
 class ApkContractValidatorNoToolsTest(unittest.TestCase):
     def _run_validator_without_sdk_tools(self, apk_dir: Path, build_type: str = "debug") -> subprocess.CompletedProcess[str]:
         env = {

@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -49,28 +50,28 @@ class ProvidersViewModelConnectionDeviceTest {
         val harness = harness(onTest = { error("Saving must not send a request") })
         val vm = harness.vm
         val name = "Google native ${UUID.randomUUID()}"
-        assertTrue(vm.saveDraft(ProviderDraft(name = name, baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        assertTrue(vm.saveAndWait(ProviderDraft(name = name, baseUrl = "https://generativelanguage.googleapis.com/v1beta",
             apiFormat = ApiFormat.GOOGLE_AI_STUDIO.name, modelId = "gemini-fixture", apiKey = "SYNTHETIC_GOOGLE_KEY")))
         val saved = vm.providers.single { it.name == name }
         val model = vm.models.single { it.providerId == saved.id }
         assertEquals(ApiFormat.GOOGLE_AI_STUDIO, saved.apiFormat)
         vm.reload()
         assertEquals(saved, vm.providers.single { it.id == saved.id })
-        assertFalse(vm.saveDraft(ProviderDraft(providerId = saved.id, name = saved.name,
+        assertFalse(vm.saveAndWait(ProviderDraft(providerId = saved.id, name = saved.name,
             baseUrl = saved.baseUrl, apiFormat = ApiFormat.OPENAI_COMPATIBLE.name, modelId = "")))
         val changed = ProviderDraft(providerId = saved.id, modelProfileId = model.id, name = saved.name,
             baseUrl = "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google",
             apiFormat = ApiFormat.GOOGLE_VERTEX_EXPRESS.name, modelId = "gemini-fixture")
-        assertFalse(vm.saveDraft(changed))
-        assertTrue(vm.saveDraft(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY")))
+        assertFalse(vm.saveAndWait(changed))
+        assertTrue(vm.saveAndWait(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY")))
         val vertex = vm.providers.single { it.id == saved.id }
         assertEquals(ApiFormat.GOOGLE_VERTEX_EXPRESS, vertex.apiFormat)
         assertTrue(vertex.secretRef != saved.secretRef)
-        assertFalse(vm.saveDraft(changed.copy(baseUrl = changed.baseUrl.replace("test-project", "PROJECT_ID"), apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY")))
+        assertFalse(vm.saveAndWait(changed.copy(baseUrl = changed.baseUrl.replace("test-project", "PROJECT_ID"), apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY")))
         assertTrue(vm.status.value.contains("PROJECT_ID"))
-        assertFalse(vm.saveDraft(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY", parametersJson = """{"generationConfig":{"contents":[]}}""")))
-        assertFalse(vm.saveDraft(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY", role = ModelRole.EMBEDDING)))
-        assertTrue(vm.saveDraft(changed.copy(
+        assertFalse(vm.saveAndWait(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY", parametersJson = """{"generationConfig":{"contents":[]}}""")))
+        assertFalse(vm.saveAndWait(changed.copy(apiKey = "SYNTHETIC_VERTEX_EXPRESS_KEY", role = ModelRole.EMBEDDING)))
+        assertTrue(vm.saveAndWait(changed.copy(
             baseUrl = "https://aiplatform.googleapis.com/v1beta1/projects/test-project/locations/global/publishers/google",
             apiFormat = ApiFormat.GOOGLE_VERTEX_EXPRESS.name,
             modelId = "google/gemini-4-argon",
@@ -91,14 +92,14 @@ class ProvidersViewModelConnectionDeviceTest {
         assertEquals(mapOf("X-Proxy-Token" to auxiliaryRef), provider.headerSecretRefs)
         val draft = ProviderDraft(providerId = provider.id, name = provider.name,
             baseUrl = "http://192.168.1.20:8080/gateway/v1/", modelId = "")
-        assertFalse(harness.vm.saveDraft(draft))
+        assertFalse(harness.vm.saveAndWait(draft))
         assertEquals(provider, harness.vm.providers.single { it.id == provider.id })
-        assertTrue(harness.vm.saveDraft(draft.copy(apiKey = "SYNTHETIC_PROXY_KEY_NOT_REAL")))
+        assertTrue(harness.vm.saveAndWait(draft.copy(apiKey = "SYNTHETIC_PROXY_KEY_NOT_REAL")))
         val saved = harness.vm.providers.single { it.id == provider.id }
         assertEquals("http://192.168.1.20:8080/gateway/v1", saved.baseUrl)
         assertTrue(saved.headerSecretRefs.isEmpty())
         assertTrue("A new destination needs a separate primary credential reference", saved.secretRef != provider.secretRef)
-        assertFalse("Changing the port is also a new credential destination", harness.vm.saveDraft(
+        assertFalse("Changing the port is also a new credential destination", harness.vm.saveAndWait(
             draft.copy(baseUrl = "http://192.168.1.20:8081/gateway/v1")))
         assertEquals(saved, harness.vm.providers.single { it.id == provider.id })
     }
@@ -141,7 +142,7 @@ class ProvidersViewModelConnectionDeviceTest {
             }
         })
         assertTrue(vm.models.none { it.providerId == providerId })
-        assertTrue(vm.saveDraft(ProviderDraft(providerId = providerId, name = provider.name,
+        assertTrue(vm.saveAndWait(ProviderDraft(providerId = providerId, name = provider.name,
             baseUrl = provider.baseUrl, modelId = "sample-chat", capabilities = setOf("stream", "tools"),
             contextLimitMode = mode, contextLimit = if (mode == ContextLimitMode.MANUAL) "8192" else "")))
         if (mode == ContextLimitMode.AUTO) {
@@ -166,7 +167,7 @@ class ProvidersViewModelConnectionDeviceTest {
         val original = harness.vm.models.single { it.id == harness.modelId }
         val provider = harness.vm.providers.single { it.id == original.providerId }
         val modelCount = harness.vm.models.size
-        assertTrue(harness.vm.saveDraft(ProviderDraft(
+        assertTrue(harness.vm.saveAndWait(ProviderDraft(
             providerId = provider.id, modelProfileId = original.id,
             name = provider.name, baseUrl = provider.baseUrl, modelId = "  ",
             parametersJson = """{"temperature":0.5}""",
@@ -251,6 +252,160 @@ class ProvidersViewModelConnectionDeviceTest {
                 ),
             ),
         )
+    }
+
+    /** Instrumentation runs on a test thread. Wait for the same path used by the editor. */
+    private fun ProvidersViewModel.saveAndWait(draft: ProviderDraft): Boolean =
+        kotlinx.coroutines.runBlocking { saveDraft(draft) }
+
+    @Test
+    fun queuedSaveDoesNotReplaceAnotherWindowsNewerModelOrKey() {
+        val (vm, id) = harness(onTest = { error("Unexpected provider traffic") })
+        val original = vm.models.single { it.id == id }
+        val provider = vm.providers.single { it.id == original.providerId }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as MobileAgentApp
+        val draft = ProviderDraft(
+            providerId = provider.id, modelProfileId = id, name = provider.name, baseUrl = provider.baseUrl,
+            modelId = "queued", apiKey = "synthetic-replacement", contextLimitMode = ContextLimitMode.MANUAL,
+        )
+        val hold = CountDownLatch(1)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            worker.executor.execute { hold.await(10, TimeUnit.SECONDS) }
+            instrumentation.runOnMainSync {
+                vm.beginEdit(provider, original)
+                vm.saveFromEditor(draft, worker)
+                assertTrue(vm.saving.value)
+            }
+            val external = original.copy(modelId = "external", revision = original.revision + 1)
+            app.container.profiles.updateModel(external)
+            hold.countDown()
+            waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+            assertEquals(null, vm.editorResult.value?.providerId)
+            assertEquals(provider, app.container.profiles.getProvider(provider.id))
+            assertEquals("external", app.container.profiles.getModel(original.id)?.modelId)
+            val refreshed = vm.models.single { it.id == original.id }
+            assertEquals("external", refreshed.modelId)
+            instrumentation.runOnMainSync {
+                vm.editorResult.value = null
+                vm.saveFromEditor(draft, worker)
+            }
+            waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+            assertEquals(null, vm.editorResult.value?.providerId)
+            instrumentation.runOnMainSync {
+                vm.editorResult.value = null
+                vm.endEdit()
+                vm.beginEdit(provider, refreshed)
+                vm.saveFromEditor(draft.copy(apiKey = "", modelId = "deliberate-edit"), worker)
+            }
+            waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+            assertEquals(provider.id, vm.editorResult.value?.providerId)
+            assertEquals("deliberate-edit", app.container.profiles.getModel(original.id)?.modelId)
+        } finally {
+            hold.countDown()
+            worker.close()
+        }
+    }
+
+    @Test
+    fun editorSaveYieldsTheMainThreadAndPublishesOnlyOneReceipt() {
+        val (vm, _) = harness(onTest = { error("Unexpected provider traffic") })
+        val name = "async-" + UUID.randomUUID()
+        val draft = ProviderDraft(
+            name = name, baseUrl = "https://example.invalid/v1", modelId = "demo",
+            apiKey = "synthetic-fixture", contextLimitMode = ContextLimitMode.MANUAL,
+        )
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val hold = CountDownLatch(1)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            worker.executor.execute { hold.await(10, TimeUnit.SECONDS) }
+            instrumentation.runOnMainSync {
+                vm.saveFromEditor(draft, worker, guided = true)
+                vm.saveFromEditor(draft, worker)
+            }
+            instrumentation.runOnMainSync {
+                assertTrue(vm.saving.value)
+                assertEquals(null, vm.editorResult.value)
+                assertFalse(vm.providers.any { it.name == name })
+            }
+            hold.countDown()
+            waitUntil(vm, 10_000) { !vm.saving.value }
+            val saved = vm.providers.single { it.name == name }
+            assertEquals(saved.id, vm.editorResult.value?.providerId)
+            assertTrue(vm.editorResult.value?.configuredChat == true)
+            assertTrue(vm.editorResult.value?.returnToChat == true)
+            instrumentation.runOnMainSync {
+                vm.saveFromEditor(draft, worker)
+                assertFalse(vm.saving.value)
+            }
+            vm.reload()
+            assertEquals(1, vm.providers.count { it.name == name })
+        } finally {
+            hold.countDown()
+            worker.close()
+        }
+    }
+
+    @Test
+    fun restoredEditorWithNoInMemoryBaselineCannotAdoptAnotherRevision() {
+        val (vm, id) = harness(onTest = { error("Unexpected provider traffic") })
+        val original = vm.models.single { it.id == id }
+        val provider = vm.providers.single { it.id == original.providerId }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val app = instrumentation.targetContext.applicationContext as MobileAgentApp
+        val restored = ProviderDraft(
+            providerId = provider.id, modelProfileId = id, name = provider.name, baseUrl = provider.baseUrl,
+            modelId = "stale-form", contextLimitMode = ContextLimitMode.MANUAL,
+        )
+        // The navigation state restored a draft, but the newly created ViewModel never opened it.
+        instrumentation.runOnMainSync { vm.saveFromEditor(restored) }
+        waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+        assertEquals(null, vm.editorResult.value?.providerId)
+        assertEquals(original, app.container.profiles.getModel(id))
+        assertEquals(provider, app.container.profiles.getProvider(provider.id))
+    }
+
+    @Test
+    fun editorOnlyReturnsToChatForTheSuccessfulGuidedChatWrite() {
+        assertFalse(ProviderEditorResult(null, configuredChat = true, guided = true).returnToChat)
+        assertFalse(ProviderEditorResult("provider", configuredChat = false, guided = true).returnToChat)
+        assertFalse(ProviderEditorResult("provider", configuredChat = true).returnToChat)
+        assertTrue(ProviderEditorResult("provider", configuredChat = true, guided = true).returnToChat)
+    }
+
+    @Test
+    fun staleEditorCannotRecreateADeletedModelAndCanRetryAfterFailure() {
+        val (vm, id) = harness(onTest = { error("Unexpected provider traffic") })
+        val original = vm.models.single { it.id == id }
+        val provider = vm.providers.single { it.id == original.providerId }
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as MobileAgentApp
+        assertTrue(app.container.profiles.deleteModel(id))
+        val stale = ProviderDraft(
+            providerId = provider.id, modelProfileId = id, name = provider.name,
+            modelId = original.modelId, baseUrl = provider.baseUrl, apiKey = "synthetic-replacement",
+            contextLimitMode = ContextLimitMode.MANUAL,
+        )
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            vm.beginEdit(provider, original)
+            vm.saveFromEditor(stale)
+        }
+        waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+        assertEquals(null, vm.editorResult.value?.providerId)
+        assertFalse(vm.status.value.contains(stale.apiKey))
+        assertEquals(provider, app.container.profiles.getProvider(provider.id))
+        assertTrue(app.container.profiles.listModels(provider.id).isEmpty())
+        instrumentation.runOnMainSync {
+            vm.editorResult.value = null
+            vm.endEdit()
+            vm.beginEdit(provider, null)
+            vm.saveFromEditor(stale.copy(modelProfileId = null, apiKey = ""))
+        }
+        waitUntil(vm) { !vm.saving.value && vm.editorResult.value != null }
+        assertEquals(provider.id, vm.editorResult.value?.providerId)
+        assertEquals(1, app.container.profiles.listModels(provider.id).size)
     }
 
     @Test
@@ -346,7 +501,7 @@ class ProvidersViewModelConnectionDeviceTest {
         )
         val model = harness.vm.models.single { it.id == harness.modelId }
         val provider = harness.vm.providers.single { it.id == model.providerId }
-        assertTrue(harness.vm.saveDraft(ProviderDraft(
+        assertTrue(harness.vm.saveAndWait(ProviderDraft(
             providerId = provider.id, modelProfileId = model.id, name = provider.name,
             baseUrl = provider.baseUrl, modelId = model.modelId,
         )))
@@ -379,7 +534,7 @@ class ProvidersViewModelConnectionDeviceTest {
         waitUntil(harness.vm) { !harness.vm.busy.value }
         val model = harness.vm.models.single { it.id == harness.modelId }
         val provider = harness.vm.providers.single { it.id == model.providerId }
-        assertTrue(harness.vm.saveDraft(ProviderDraft(
+        assertTrue(harness.vm.saveAndWait(ProviderDraft(
             providerId = provider.id, modelProfileId = model.id, name = provider.name,
             baseUrl = provider.baseUrl, modelId = model.modelId,
             contextLimitMode = runtime.mobileagent.domain.ContextLimitMode.MANUAL, contextLimit = "8192",
@@ -404,7 +559,7 @@ class ProvidersViewModelConnectionDeviceTest {
         online = false
         val model = harness.vm.models.single { it.id == harness.modelId }
         val provider = harness.vm.providers.single { it.id == model.providerId }
-        assertTrue(harness.vm.saveDraft(ProviderDraft(
+        assertTrue(harness.vm.saveAndWait(ProviderDraft(
             providerId = provider.id, modelProfileId = model.id, name = "Renamed offline",
             baseUrl = provider.baseUrl, modelId = model.modelId,
         )))

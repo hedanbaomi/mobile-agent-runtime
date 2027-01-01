@@ -476,12 +476,14 @@ internal fun MainApp(onMoveTaskToBack: () -> Unit = {}) {
                             )
                         }
                         composable(AppRoutes.PROVIDERS) {
-                            ProvidersRoute(it, chinese, ::requestEditorClose, ::registerEditorState,
+                            ProvidersRoute(it, chinese, draftState, ::requestEditorClose, ::registerEditorState,
                                 ::registerShellDetail,
                                 onOpenMcp = { requestRoute(AppRoutes.MCP) },
                                 startSetup = setupRoute == AppRoutes.PROVIDERS,
                                 consumeSetup = { setupRoute = null },
-                                onConfigured = { requestRoute(AppRoutes.CHAT) },
+                                onConfigured = {
+                                    if (route == AppRoutes.PROVIDERS) requestRoute(AppRoutes.CHAT)
+                                },
                             )
                         }
                         composable(AppRoutes.KNOWLEDGE) { KnowledgeRoute(knowledgeVm, chinese, ::requestRoute) }
@@ -769,7 +771,7 @@ private fun AgentsRoute(entry: NavBackStackEntry, draftState: ShellDraftState, c
     startSetup: Boolean, consumeSetup: () -> Unit, onConfigured: (String) -> Unit,
     onConversationCreated: (String) -> Unit = {}) {
     val vm: runtime.mobileagent.AgentsViewModel = viewModel(viewModelStoreOwner = entry)
-    AgentSaveFeedback(vm.saving, draftState)
+    EditorSaveFeedback(vm.saving, draftState, runtime.mobileagent.R.string.agent_saving)
     var characterPickerToken by rememberSaveable { mutableStateOf<Long?>(null) }
     val characterPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.characterImports.picked(uri, characterPickerToken)

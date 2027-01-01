@@ -90,6 +90,7 @@ class ProvidersViewModel @JvmOverloads constructor(
     val models = mutableStateListOf<ModelProfile>()
     val status = mutableStateOf("")
     val busy = mutableStateOf(false)
+    internal val deleting = mutableStateOf(false)
     /** Typed operation state; UI must not derive completion from [busy]. */
     val probeState = mutableStateOf(ProviderProbeUiState())
     /** Invalidates an in-flight result when the user changes provider/model. */
@@ -100,6 +101,7 @@ class ProvidersViewModel @JvmOverloads constructor(
     init { reload() }
 
     fun reload() {
+        if (deleting.value) return
         providers.clear()
         providers.addAll(app.container.profiles.listProviders())
         models.clear()
@@ -201,22 +203,10 @@ class ProvidersViewModel @JvmOverloads constructor(
         runCatching { app.diagnostics.recordCapabilityToggle(capability, enabled) }
     }
 
-    fun deleteModel(id: String) {
-        try {
-            val deleted = app.container.profiles.deleteModel(id)
-            status.value = if (deleted) "模型配置已删除。" else "此模型仍被 Agent 或会话快照使用，不能删除。"
-            reload()
-        } catch (error: Exception) { status.value = SecretRedactor.redact(error.message ?: "删除失败。") }
-    }
-
     fun deletePreview(id: String) = app.container.profiles.providerDeletePreview(id)
 
-    fun deleteProvider(id: String) {
-        try {
-            val deleted = app.container.profiles.deleteProvider(id)
-            status.value = if (deleted) "服务配置已删除。" else "请先移除未被引用的模型；被 Agent 或快照引用的配置不能删除。"
-            reload()
-        } catch (error: Exception) { status.value = SecretRedactor.redact(error.message ?: "删除失败。") }
+    internal fun deleteProvider(provider: ProviderProfile) {
+        removeConfirmed(ProviderRemoval.Service(provider))
     }
 
     /** Requires a separate UI confirmation because even a minimal chat may be billed. */

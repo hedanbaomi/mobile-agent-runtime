@@ -127,4 +127,10 @@
     <string name="task_notifications_waiting">Waiting for confirmation. Tap to review in the app.</string>
     <string name="chat_model_reading">Reading model settings…</string>
     <string name="chat_model_unavailable">Model details unavailable</string>
+    <string name="provider_remove_changed">The configuration changed or no longer exists. Review the refreshed list before trying again.</string>
+    <string name="provider_model_removed">Model configuration removed.</string>
+    <string name="provider_model_in_use">An agent or conversation snapshot still uses this model. Nothing was removed.</string>
+    <string name="provider_removed">Provider removed.</string>
+    <string name="provider_still_in_use">A model or conversation snapshot still uses this provider. Nothing was removed.</string>
+    <string name="provider_remove_failed">Could not remove the configuration. Refresh the list and try again.</string>
 </resources>

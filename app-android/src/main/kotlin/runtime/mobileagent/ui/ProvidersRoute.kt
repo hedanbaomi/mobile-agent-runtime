@@ -16,6 +16,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import runtime.mobileagent.MobileAgentApp
+import runtime.mobileagent.ProviderRemoval
+import runtime.mobileagent.removeConfirmed
 
 @Composable
 internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: ShellDraftState,
@@ -88,23 +90,23 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
             false
         }
     }
-    val preview by produceState<runtime.mobileagent.domain.ProviderDeletePreview?>(
-        initialValue = null, selectedId, editorOpen, providers, models, resumeTick,
-    ) {
-        if (editorOpen || selectedId == null) {
-            value = null
-            return@produceState
-        }
-        if (value?.providerId != selectedId) value = null
-        value = try {
-            withContext(Dispatchers.IO) { vm.deletePreview(selectedId) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+    var previewRequest by remember { mutableIntStateOf(0) }
+    // A newly opened confirmation always starts without a previous count. A failed or
+    // late read cannot re-enable deletion for this request, even for the same provider.
+    val preview = key(selectedId, editorOpen, providers, models, resumeTick, previewRequest) {
+        produceState<runtime.mobileagent.domain.ProviderDeletePreview?>(initialValue = null) {
+            if (editorOpen || selectedId == null || previewRequest == 0) return@produceState
+            value = try {
+                withContext(Dispatchers.IO) { vm.deletePreview(selectedId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }.value
     }
     val (deleteModelCount, deleteSnapshotCount) = providerDeleteCounts(selectedId, selectedModels.size, preview)
+    val removalOwner = providers.singleOrNull { it.id == selectedId }
     val state = runtime.mobileagent.feature.providers.ProvidersUiState(
         providers = providers.map { profile -> providerCardFrom(profile, models) }, selectedProviderId = selectedId,
         models = selectedModels.map(::providerModelFrom), draft = providerDraft,
@@ -120,6 +122,8 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
         mcpEntryEnabled = true, editorError = providerError,
         deleteModelCount = deleteModelCount,
         deleteSnapshotCount = deleteSnapshotCount,
+        deletePreviewReady = selectedId != null && preview?.providerId == selectedId,
+        deleting = vm.deleting.value,
     )
     val actions = runtime.mobileagent.feature.providers.ProvidersActions(
         onSelectProvider = { selectedProviderId = it; probeModelId = null; vm.clearProbe() },
@@ -165,7 +169,12 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
                 ), guided = guided)
             }
         },
-        onDelete = { selectedId?.let(vm::deleteProvider); selectedProviderId = null; vm.clearProbe() },
+        onDelete = { id ->
+            if (removalOwner != null && removalOwner.id == id) {
+                vm.deleteProvider(removalOwner)
+            }
+        },
+        onRefreshDeletePreview = { previewRequest++ },
         onEditModel = { id ->
             val model = models.firstOrNull { it.id == id }
             val provider = providers.firstOrNull { it.id == (model?.providerId ?: selectedId) }
@@ -173,7 +182,12 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
             providerDraft = providerDraftFrom(provider, model)
             providerBaseline = providerDraft; providerError = null; editorOpen = true
         },
-        onDeleteModel = vm::deleteModel,
+        onDeleteModel = { id ->
+            val model = selectedModels.singleOrNull { it.id == id }
+            if (removalOwner != null && model != null) {
+                vm.removeConfirmed(ProviderRemoval.Model(removalOwner, model))
+            }
+        },
         onProbe = {
             val model = selectedModels.firstOrNull()
             if (model == null) {
@@ -220,12 +234,14 @@ internal fun providerDeleteCounts(
 
 private fun providerCardFrom(profile: runtime.mobileagent.domain.ProviderProfile, models: List<runtime.mobileagent.domain.ModelProfile>) =
     runtime.mobileagent.feature.providers.ProviderCardUi(profile.id, profile.name, profile.baseUrl, profile.apiFormat.name,
-        modelCount = models.count { it.providerId == profile.id }, secretConfigured = profile.secretRef.isNotBlank())
+        modelCount = models.count { it.providerId == profile.id }, secretConfigured = profile.secretRef.isNotBlank(),
+        revision = profile.revision)
 
 private fun providerModelFrom(model: runtime.mobileagent.domain.ModelProfile) =
     runtime.mobileagent.feature.providers.ProviderModelUi(
         id = model.id,
         modelId = model.modelId,
+        revision = model.revision,
         role = model.role.name,
         capabilities = model.capabilities,
         contextLimit = model.contextLimit,

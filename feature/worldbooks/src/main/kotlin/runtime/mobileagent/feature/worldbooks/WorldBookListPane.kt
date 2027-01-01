@@ -121,7 +121,7 @@ internal fun WorldBookListPane(
                 )
             }
         }
-        items(visible, key = { it.id }) { book -> WorldBookCard(book, actions, Modifier.padding(top = 8.dp)) }
+        items(visible, key = { "book:${it.id}" }) { book -> WorldBookCard(book, actions, Modifier.padding(top = 8.dp)) }
         item(key = "tail") { Spacer(Modifier.height(32.dp)) }
     }
 

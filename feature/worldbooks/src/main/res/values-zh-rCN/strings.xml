@@ -126,4 +126,7 @@
     <string name="wb_binding_empty">暂无可绑定的世界书。</string>
     <string name="wb_binding_selected">已选 %1$d 本</string>
     <string name="wb_binding_confirm">绑定</string>
+    <string name="wb_back_to_entry">返回当前条目</string>
+    <string name="wb_back_to_top">回到顶部</string>
+    <string name="wb_import_with_replacements">导入 %1$d 本，含覆盖 %2$d 本</string>
 </resources>

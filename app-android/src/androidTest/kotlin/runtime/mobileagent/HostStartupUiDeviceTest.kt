@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package runtime.mobileagent
 
+import android.os.Looper
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -17,6 +24,38 @@ import runtime.mobileagent.ui.HostInitializationScreen
 @RunWith(AndroidJUnit4::class)
 class HostStartupUiDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComposeTestHostActivity>()
+    @Test fun backgroundHostTransitionsAreCollectedOnTheMainThread() {
+        val source = MutableStateFlow(HostInitialization.INITIALIZING)
+        val seen = CopyOnWriteArrayList<Pair<HostInitialization, Boolean>>()
+        val observed = object : StateFlow<HostInitialization> by source {
+            override suspend fun collect(collector: FlowCollector<HostInitialization>): Nothing =
+                source.collect { phase ->
+                    seen.add(phase to (Looper.myLooper() === Looper.getMainLooper()))
+                    collector.emit(phase)
+                }
+        }
+        compose.setContent {
+            val phase = observed.collectStartupState().value
+            androidx.compose.material3.Text(phase.name)
+        }
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val phases = listOf(
+                HostInitialization.INITIALIZING, HostInitialization.FAILED,
+                HostInitialization.INITIALIZING, HostInitialization.RECOVERY,
+                HostInitialization.INITIALIZING, HostInitialization.READY,
+            )
+            phases.forEachIndexed { i, phase ->
+                if (i > 0) worker.submit { source.value = phase }.get(5, TimeUnit.SECONDS)
+                compose.waitUntil(5_000) { seen.size > i }
+                assertEquals("Host state must not resume on the publishing worker", phase to true, seen[i])
+                compose.onNodeWithText(phase.name).assertIsDisplayed()
+            }
+        } finally {
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun failureShowsBoundedCodeAndForegroundRecoveryActions() {
         var retries = 0
         var exports = 0

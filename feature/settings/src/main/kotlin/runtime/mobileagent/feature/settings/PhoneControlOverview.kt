@@ -3,7 +3,11 @@
 
 package runtime.mobileagent.feature.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +25,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** A conversation opens only this two-page path. Ordinary settings own their own stack. */
@@ -44,11 +46,7 @@ internal fun PhoneControlOverview(
     channelSummary: String,
     navigate: (SettingsSection) -> Unit,
 ) {
-    Text(
-        stringResource(R.string.sett_phone_control),
-        modifier = Modifier.semantics { heading() }.padding(top = 8.dp),
-        style = MaterialTheme.typography.titleMedium,
-    )
+    DirectoryHeading(R.string.sett_phone_optional)
     Card(Modifier.fillMaxWidth()) {
         OverviewRow(R.string.sett_channel, channelSummary, "settings.phone.channel") { navigate(SettingsSection.CHANNEL) }
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -67,19 +65,7 @@ internal fun PhoneControlOverview(
 }
 
 @Composable
-internal fun SettingsDirectory(onSelect: (SettingsSection) -> Unit, onAbout: () -> Unit) {
-    Card(Modifier.fillMaxWidth().testTag("settings.directory")) {
-        listOf(SettingsSection.SEARCH, SettingsSection.PROMPT, SettingsSection.PRIVACY,
-            SettingsSection.BACKUP, SettingsSection.FEATURES).forEach { section ->
-            OverviewRow(section.title, null, "settings.open.${section.name.lowercase()}") { onSelect(section) }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-        }
-        OverviewRow(R.string.about_title, null, "settings.open_about", onAbout)
-    }
-}
-
-@Composable
-internal fun OverviewRow(title: Int, summary: String?, tag: String, onClick: () -> Unit) {
+internal fun OverviewRow(title: Int, summary: String?, tag: String, step: Int? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
             .testTag(tag)
@@ -87,6 +73,13 @@ internal fun OverviewRow(title: Int, summary: String?, tag: String, onClick: () 
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (step != null) {
+            Box(Modifier.padding(end = 12.dp).sizeIn(minWidth = 30.dp, minHeight = 30.dp)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                Text(step.toString(), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(stringResource(title), style = MaterialTheme.typography.bodyLarge)
             if (summary != null) Text(summary, style = MaterialTheme.typography.bodyMedium,

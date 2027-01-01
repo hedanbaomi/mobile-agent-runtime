@@ -62,7 +62,7 @@ internal fun ScreenObservationCard(
         HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant)
         val needsChannel = state.screenActionsSupported && state.screenActionsEnabled && !state.screenActionChannelReady
         OverviewRow(if (needsChannel) R.string.sett_screen_choose_channel else R.string.sett_channel,
-            channelSummary, "settings.screen_observation.channel", onChannel)
+            channelSummary, "settings.screen_observation.channel", onClick = onChannel)
     }
     if (confirming) ConsentDialog(
         title = stringResource(R.string.sett_observation_disclosure_title),

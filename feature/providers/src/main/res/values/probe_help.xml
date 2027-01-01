@@ -1,0 +1,20 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="check_help_auth">Check that the key belongs to this provider and can access the model. Paste just the key, without a request header.</string>
+    <string name="check_help_key">Re-enter the credential for this address and save it before testing again.</string>
+    <string name="check_help_model">Copy the exact model ID from your provider. Check spelling, capitalization and access for this account.</string>
+    <string name="check_help_endpoint">Check the base URL and API format. A service that supports Chat Completions may not support Responses.</string>
+    <string name="check_help_network">Check connectivity on this phone, then verify the server address, port and proxy settings.</string>
+    <string name="check_help_certificate">Check the HTTPS domain, the server certificate and the date and time on this phone.</string>
+    <string name="check_help_timeout">Check the network and server status. Review usage before sending another request.</string>
+    <string name="check_help_quota">Check your usage limits and remaining quota. Wait before trying again.</string>
+    <string name="check_help_features">Check which features the model supports. You can turn off unneeded image or tool support in the model settings.</string>
+    <string name="check_help_rejected">Check the model ID, account permissions and any custom model parameters.</string>
+    <string name="check_help_format">Check the API format and base URL. A proxy must return the response format selected here.</string>
+    <string name="check_help_catalog">The model directory is unavailable. Use the individual check results to see which features work.</string>
+    <string name="check_help_unknown">Check the provider status and recent usage before trying again.</string>
+    <string name="check_help_edit">Review model settings</string>
+    <string name="provider_selected_features">Selected features: %1$s</string>
+    <string name="provider_no_features">No additional features selected</string>
+</resources>

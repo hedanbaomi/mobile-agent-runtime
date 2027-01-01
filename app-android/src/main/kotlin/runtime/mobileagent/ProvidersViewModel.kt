@@ -386,7 +386,7 @@ class ProvidersViewModel @JvmOverloads constructor(
                         phase = phase,
                         operation = ProbeOperation.CAPABILITY,
                         checks = checks,
-                        error = report.error ?: probeFailureCode(checks).takeIf { phase == ProbePhase.FAILURE },
+                        error = report.error ?: probeFailureCode(checks, phase),
                         charged = report.charged,
                         latencyMs = null,
                         lastChecked = report.probedAt,
@@ -673,9 +673,21 @@ class ProvidersViewModel @JvmOverloads constructor(
     }
 }
 
-internal fun probeFailureCode(checks: List<ProbeCheckUi>): ProviderConnectionErrorCode? {
-    val failed = checks.filter {
-        it.status == CapabilityCheckStatus.FAILED || it.status == CapabilityCheckStatus.UNKNOWN
+private val actionablePartialStatuses = setOf(401, 403, 408, 429)
+
+internal fun probeFailureCode(
+    checks: List<ProbeCheckUi>,
+    phase: ProbePhase = ProbePhase.FAILURE,
+): ProviderConnectionErrorCode? {
+    val failed = when (phase) {
+        ProbePhase.FAILURE -> checks.filter {
+            it.status == CapabilityCheckStatus.FAILED || it.status == CapabilityCheckStatus.UNKNOWN
+        }
+        // A rejected image or optional directory request does not imply the model is missing.
+        ProbePhase.PARTIAL -> checks.filter {
+            it.status == CapabilityCheckStatus.FAILED && it.httpStatus in actionablePartialStatuses
+        }
+        else -> return null
     }
     return failed.firstNotNullOfOrNull { it.httpStatus }?.let(::connectionErrorForHttp)
         ?: when (failed.firstOrNull()?.status) {

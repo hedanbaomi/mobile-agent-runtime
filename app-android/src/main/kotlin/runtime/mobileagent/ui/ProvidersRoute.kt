@@ -71,7 +71,7 @@ internal fun ProvidersRoute(entry: NavBackStackEntry, chinese: Boolean, shell: S
             val title = when {
                 providerDraft.modelProfileId != null -> if (chinese) "编辑模型" else "Edit model"
                 providerDraft.id == null -> if (chinese) "添加服务商" else "Add provider"
-                else -> if (chinese) "编辑服务商" else "Edit provider"
+                else -> if (chinese) "服务商与模型" else "Provider and models"
             }
             onShellDetail(AppRoutes.PROVIDERS, title, onRequestEditorClose)
         } else {

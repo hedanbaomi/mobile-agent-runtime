@@ -1,0 +1,20 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="check_help_auth">确认密钥属于这家服务商，且有权限使用该模型。只粘贴密钥本身，去掉请求头。</string>
+    <string name="check_help_key">请为当前地址重新填写凭据，保存后再测试。</string>
+    <string name="check_help_model">请从服务商处复制完整的模型 ID，核对大小写和当前账号的访问权限。</string>
+    <string name="check_help_endpoint">核对服务地址和接口格式。支持 Chat Completions 的服务不一定支持 Responses。</string>
+    <string name="check_help_network">先确认手机能联网，再核对服务器地址、端口和代理设置。</string>
+    <string name="check_help_certificate">请核对 HTTPS 域名、服务器证书和手机的日期与时间。</string>
+    <string name="check_help_timeout">请检查网络和服务商状态。重新发起请求前，先核对用量。</string>
+    <string name="check_help_quota">查看请求频率限制和剩余额度，稍后再试。</string>
+    <string name="check_help_features">请核对模型支持的能力。无需图片或工具时，可在模型设置中关闭相应选项。</string>
+    <string name="check_help_rejected">请核对模型 ID、账号权限和自定义模型参数。</string>
+    <string name="check_help_format">核对接口格式和服务地址。使用代理时，确认它返回所选接口的响应格式。</string>
+    <string name="check_help_catalog">服务商没有提供可用的模型目录。请查看各项检查结果，确认可以使用的能力。</string>
+    <string name="check_help_unknown">请先查看服务商状态和最近用量，再决定是否重试。</string>
+    <string name="check_help_edit">检查模型设置</string>
+    <string name="provider_selected_features">已选能力：%1$s</string>
+    <string name="provider_no_features">未选择额外能力</string>
+</resources>

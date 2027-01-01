@@ -3,6 +3,16 @@
 
 
 <resources>
+    <string name="trpg_value_title">编辑 %1$s</string>
+    <string name="trpg_value_current">当前值 %1$s</string>
+    <string name="trpg_value_preview">应用后   %1$s → %2$s</string>
+    <string name="trpg_value_set">设为绝对值</string>
+    <string name="trpg_value_adjust">按增减量调整</string>
+    <string name="trpg_value_absolute">新数值</string>
+    <string name="trpg_value_delta">增减量（例如 -3）</string>
+    <string name="trpg_value_invalid">请输入整数，计算结果须在 −1,000,000 到 1,000,000 之间。</string>
+    <string name="trpg_value_apply">应用</string>
+    <string name="trpg_value_cancel">取消</string>
     <string name="database_recovery_title">此数据库需要较新版本的应用</string>
     <string name="database_recovery_help">安装兼容版本后可继续使用原数据。也可以保存数据库文件作为恢复副本；该副本不是完整的迁移备份。</string>
     <string name="database_recovery_export">保存恢复副本</string>

@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,7 +63,6 @@ import runtime.mobileagent.AppContainer
 import runtime.mobileagent.trpgMessageForDisplay
 import runtime.mobileagent.domain.AgentMode
 import runtime.mobileagent.domain.Message
-import runtime.mobileagent.domain.trpg.TrpgProjection
 import runtime.mobileagent.domain.trpg.TrpgCommand
 import runtime.mobileagent.domain.trpg.TrpgOperation
 import runtime.mobileagent.domain.trpg.TrpgPartyCommand
@@ -91,7 +91,7 @@ internal fun TrpgChatBar(
     onInsertDraft: (String) -> Unit,
 ) {
     if (conversationId == null) return
-    var session by remember(conversationId) { mutableStateOf<TrpgSession?>(null) }
+    val display = remember(conversationId) { TrpgSessionDisplay(conversationId) }
     // A display preference, not campaign state. IME suppression must not overwrite it.
     var preferExpanded by remember(container.uiPreferences) {
         mutableStateOf(container.uiPreferences.getBoolean(TRPG_HUD_EXPANDED, false))
@@ -113,14 +113,13 @@ internal fun TrpgChatBar(
     var saving by remember(conversationId) { mutableStateOf(false) }
     var conflictMsg by remember(conversationId) { mutableStateOf<String?>(null) }
     var notice by remember(conversationId) { mutableStateOf<String?>(null) }
-    var rollHistory by remember(conversationId) { mutableStateOf<List<TrpgManualRollEntry>>(emptyList()) }
-    var events by remember(conversationId) { mutableStateOf<List<TrpgEvent>>(emptyList()) }
+    val localRolls = remember(conversationId) { mutableStateMapOf<TrpgViewRole, List<TrpgManualRollEntry>>() }
+    val pendingRolls = remember(conversationId) { mutableStateMapOf<TrpgViewRole, TrpgManualRollEntry>() }
+    val journal = remember(conversationId) { TrpgJournalPages() }
     var latestTurn by remember(conversationId) { mutableStateOf<List<TrpgEvent>>(emptyList()) }
     var undoableId by remember(conversationId) { mutableStateOf<String?>(null) }
-    var hasEarlierEvents by remember(conversationId) { mutableStateOf(false) }
-    var pendingRoll by remember(conversationId) { mutableStateOf<TrpgManualRollEntry?>(null) }
     var pendingEdit by remember(conversationId) { mutableStateOf<Triple<Long, TrpgState, String>?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val writable = !streaming && !archived
     val context = LocalContext.current
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -139,42 +138,49 @@ internal fun TrpgChatBar(
         }
     }
 
-    fun applyView(view: TrpgJournalView) {
-        session = view.session
-        events = view.events
+    fun showJournal(view: TrpgJournalView) {
+        journal.replace(view.events)
         latestTurn = view.latestTurn
         undoableId = view.undoableEventId
-        hasEarlierEvents = view.events.size == 50
-        val shownEvents = if (view.session.state.campaign.preferences.viewRole == TrpgViewRole.GAME_MASTER) view.events
-            else view.events.mapNotNull(TrpgProjection::eventForPlayer)
-        rollHistory = listOfNotNull(pendingRoll) + shownEvents.filter { it.kind == TrpgEventKind.ROLL }
-            .map { TrpgManualRollEntry(it.title, it.detail, id = it.id) }
+        localRolls.remove(view.session.state.campaign.preferences.viewRole)
     }
 
-    LaunchedEffect(conversationId, streaming, refreshTick, journalOpen, campaignOpen, partyOpen, storyOpen, checkpointsOpen, atlasOpen, mediaOpen) {
-        try {
-            val loaded = withContext(Dispatchers.IO) { loadTrpgSessionIfEligible(container, conversationId) }
-            if (loaded == null) session = null else applyView(withContext(Dispatchers.IO) { container.trpg.journalView(conversationId) })
-            if (loaded != null && (campaignOpen || storyOpen || mediaOpen)) recentMessages = withContext(Dispatchers.IO) {
-                container.conversations.messagePage(conversationId, limit = 20).messages.map(::trpgMessageForDisplay)
-            }
-            if (loaded != null && checkpointsOpen) checkpoints = withContext(Dispatchers.IO) { container.trpgCheckpoints.list(conversationId) }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (_: Exception) {
-            session = null
+    fun applyView(view: TrpgJournalView) {
+        if (display.publishJournal(view.session)) showJournal(view)
+    }
+
+    LaunchedEffect(conversationId, streaming, refreshTick, display.retryTick, journalOpen, campaignOpen, partyOpen,
+        storyOpen, checkpointsOpen, atlasOpen, mediaOpen) {
+        val messages = campaignOpen || storyOpen || mediaOpen
+        val points = checkpointsOpen
+        display.refresh({ loadTrpgChatContent(container, conversationId, messages, points) }) { content ->
+            showJournal(content.view)
+            content.messages?.let { recentMessages = it }
+            content.checkpoints?.let { checkpoints = it }
         }
     }
 
-    val activeSession = session ?: return
+    if (display.refreshFailed && ((!sheetOpen && !journalOpen) || display.session == null)) TrpgRefreshRetry(chinese, display::retry)
+    val activeSession = display.session ?: return
     val state = activeSession.state
+    // A committed role change can precede (or outlive) its journal read. Never cache a GM projection.
+    val role = state.campaign.preferences.viewRole
+    val shownEvents = remember(role, journal.events) { journal.events.visibleJournalEvents(role) }
+    val pendingRoll = pendingRolls[role]
+    val rollHistory = (listOfNotNull(pendingRoll) + localRolls[role].orEmpty() +
+        shownEvents.filter { it.kind == TrpgEventKind.ROLL }.map { TrpgManualRollEntry(it.title, it.detail, id = it.id) })
+        .distinctBy { it.id }
+    fun currentRole() = display.session?.state?.campaign?.preferences?.viewRole == role
     val focusActor = state.campaign.party.actors.singleOrNull { it.id == state.campaign.preferences.focusActorId &&
         (it.visibility == TrpgVisibility.PLAYER || state.campaign.preferences.viewRole == TrpgViewRole.GAME_MASTER) }
     val hudSession = if (focusActor == null) activeSession else activeSession.copy(state = state.copy(
         playerName = focusActor.name, characterSheet = focusActor.description, resources = focusActor.resources,
     ))
 
-    val mutationUi = TrpgSessionUiCallbacks({ session = it }, ::applyView, { conflictMsg = it }, { saving = it })
+    val mutationUi = TrpgSessionUiCallbacks(
+        { display.publish(it) }, ::applyView, { conflictMsg = it }, { saving = it },
+        onReadFailed = display::journalReadFailed,
+    )
 
     fun persistState(expectedRevision: Long, nextState: TrpgState, closeSheetOnSuccess: Boolean) {
         if (!writable || saving) return
@@ -187,9 +193,9 @@ internal fun TrpgChatBar(
     }
 
     fun persistRoll(entry: TrpgManualRollEntry) {
-        if (!writable || saving) return
-        pendingRoll = entry
-        launchTrpgUiMutation(scope, container, conversationId, chinese, mutationUi, onCommitted = { pendingRoll = null }) {
+        if (!writable || saving || !currentRole()) return
+        pendingRolls[role] = entry
+        launchTrpgUiMutation(scope, container, conversationId, chinese, mutationUi, onCommitted = { pendingRolls.remove(role) }) {
             container.trpg.recordRoll(conversationId, actionId = entry.id, title = entry.summary, detail = entry.detail)
         }
     }
@@ -236,7 +242,7 @@ internal fun TrpgChatBar(
                             }.onSuccess { persistState(activeSession.revision, it, false) }
                                 .onFailure { conflictMsg = it.message }
                         },
-        onInsertRoll = onInsertDraft,
+        onInsertRoll = { if (currentRole()) onInsertDraft(it) },
     )
 
     fun showSource(messageId: String) {
@@ -271,19 +277,21 @@ internal fun TrpgChatBar(
             checkNotNull(created)
         },
         onBranch = { checkpointId, title, newId ->
-            check(!streaming && !saving)
-            saving = true
-            try {
-                withContext(Dispatchers.IO) {
-                    val existing = container.conversations.get(newId)
-                    if (existing == null) container.trpgCheckpoints.branch(conversationId, checkpointId, title, newId).id
-                    else {
-                        val origin = container.trpg.get(newId).state.campaign.origin
-                        require(origin?.sourceConversationId == conversationId && origin.checkpointId == checkpointId && existing.title == title)
-                        newId
+            withContext(Dispatchers.Main.immediate) {
+                check(!streaming && !saving)
+                saving = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        val existing = container.conversations.get(newId)
+                        if (existing == null) container.trpgCheckpoints.branch(conversationId, checkpointId, title, newId).id
+                        else {
+                            val origin = container.trpg.get(newId).state.campaign.origin
+                            require(origin?.sourceConversationId == conversationId && origin.checkpointId == checkpointId && existing.title == title)
+                            newId
+                        }
                     }
-                }
-            } finally { saving = false }
+                } finally { saving = false }
+            }
         }, onOpenConversation = onOpenConversation, onDismiss = { checkpointsOpen = false })
 
     exportPreview?.let { content -> TrpgExportDialog(content, chinese,
@@ -308,12 +316,15 @@ internal fun TrpgChatBar(
             saving = saving,
             conflictMessage = conflictMsg,
             chinese = chinese,
+            retryRefresh = if (display.refreshFailed) display::retry else null,
             onSave = { expectedRev, next -> persistState(expectedRev, next, true) },
             onReloadLatest = {
-                val latest = withContext(Dispatchers.IO) { container.trpg.get(conversationId) }
-                session = latest
-                conflictMsg = null
-                latest
+                withContext(Dispatchers.Main.immediate) {
+                    val latest = withContext(Dispatchers.IO) { container.trpg.get(conversationId) }
+                    val accepted = display.latest(latest)
+                    conflictMsg = null
+                    accepted
+                }
             },
             onDismiss = { sheetOpen = false },
         )
@@ -328,11 +339,13 @@ internal fun TrpgChatBar(
             chinese = chinese,
             history = rollHistory,
             onRollRecorded = { entry ->
-                rollHistory = listOf(entry) + rollHistory.take(5)
+                if (!currentRole()) return@TrpgDiceRollerDialog
+                localRolls[role] = listOf(entry) + localRolls[role].orEmpty().take(5)
                 if (writable) persistRoll(entry) else conflictMsg = if (chinese) "临时骰点：当前会话只读，结果未保存。" else "Temporary roll: the conversation is read-only; result not saved."
             },
-            onInsertDraft = { text -> onInsertDraft(text); diceOpen = false },
+            onInsertDraft = { text -> if (currentRole()) { onInsertDraft(text); diceOpen = false } },
             onAppendNotes = { text ->
+                if (!currentRole()) return@TrpgDiceRollerDialog
                 runCatching { appendTrpgNote(state, text) }
                     .onSuccess { persistState(activeSession.revision, it, false) }
                     .onFailure { conflictMsg = if (chinese) "笔记未写入：已超过笔记或状态容量上限。" else
@@ -344,40 +357,27 @@ internal fun TrpgChatBar(
             showDetails = state.campaign.preferences.showRollDetails,
         )
     }
-    val shownEvents = if (state.campaign.preferences.viewRole == TrpgViewRole.GAME_MASTER) events else events.mapNotNull(TrpgProjection::eventForPlayer)
-    val shownTurn = if (state.campaign.preferences.viewRole == TrpgViewRole.GAME_MASTER) latestTurn else latestTurn.mapNotNull(TrpgProjection::eventForPlayer)
-    if (journalOpen) TrpgJournalDialog(shownEvents, undoableId, writable, saving, chinese, conflictMsg, hasEarlierEvents,
+    if (journalOpen) TrpgJournalDialog(shownEvents, undoableId, writable, saving, chinese, conflictMsg, journal.hasMore,
+        pageFailed = journal.pageFailed,
+        retryRefresh = if (display.refreshFailed) display::retry else null,
+        retryPending = display.retryPending,
         onUndo = { target ->
-            if (writable && !saving) {
-                saving = true
+            if (writable && !saving && !display.refreshFailed) {
                 val actionId = java.util.UUID.randomUUID().toString()
-                scope.launch {
-                    try {
-                        val view = withContext(Dispatchers.IO) {
-                            container.trpg.undo(conversationId, activeSession.revision, target, actionId)
-                            container.trpg.journalView(conversationId)
-                        }
-                        applyView(view)
-                        conflictMsg = null
-                    } catch (cancel: CancellationException) { throw cancel
-                    } catch (_: Exception) {
-                        conflictMsg = if (chinese) "未撤销：状态已变化、正在运行或存储失败。请重新打开日志后重试。" else "Undo failed: state changed, a run is active, or storage failed. Reopen the journal and retry."
-                    } finally { saving = false }
+                launchTrpgUiMutation(scope, container, conversationId, chinese, mutationUi, onCommitted = { undoableId = null }) {
+                    container.trpg.undo(conversationId, activeSession.revision, target, actionId)
                 }
             }
         },
         onLoadEarlier = {
+            if (saving || display.refreshFailed) return@TrpgJournalDialog
             saving = true
             scope.launch {
                 try {
-                    val page = withContext(Dispatchers.IO) { container.trpg.events(conversationId, beforeRevision = events.lastOrNull()?.revision ?: Long.MAX_VALUE) }
-                    events = (events + page).distinctBy { it.id }
-                    hasEarlierEvents = page.size == 50
-                } catch (cancel: CancellationException) { throw cancel
-                } catch (_: Exception) { conflictMsg = if (chinese) "读取日志失败，可重试。" else "Could not load history. Retry."
+                    journal.loadEarlier { cursor -> container.trpg.events(conversationId, beforeRevision = cursor) }
                 } finally { saving = false }
             }
-        }, onDismiss = { journalOpen = false }, latestTurn = shownTurn)
+        }, onDismiss = { journalOpen = false }, latestTurn = latestTurn.visibleJournalEvents(role))
     if (campaignOpen) TrpgCampaignDialog(
         session = activeSession, writable = writable, saving = saving, error = conflictMsg, chinese = chinese,
         recentMessages = recentMessages,

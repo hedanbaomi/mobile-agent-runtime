@@ -58,9 +58,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import runtime.mobileagent.serialization.TrpgPlayerExport
 import runtime.mobileagent.domain.Utc
-import runtime.mobileagent.AppContainer
 import runtime.mobileagent.trpgMessageForDisplay
-import runtime.mobileagent.domain.AgentMode
 import runtime.mobileagent.domain.Message
 import runtime.mobileagent.domain.trpg.TrpgProjection
 import runtime.mobileagent.domain.trpg.TrpgCommand
@@ -73,7 +71,6 @@ import runtime.mobileagent.domain.trpg.TrpgSession
 import runtime.mobileagent.domain.trpg.TrpgState
 import runtime.mobileagent.domain.trpg.TrpgEvent
 import runtime.mobileagent.domain.trpg.TrpgEventKind
-import runtime.mobileagent.domain.trpg.TrpgJournalView
 import runtime.mobileagent.domain.trpg.TrpgCheckStatus
 import runtime.mobileagent.domain.trpg.TrpgViewRole
 import runtime.mobileagent.domain.trpg.TrpgVisibility
@@ -209,13 +206,6 @@ private fun TrpgResourceGaugeChip(
             }
         }
     }
-}
-
-internal fun loadTrpgSessionIfEligible(container: AppContainer, conversationId: String): TrpgSession? {
-    val conversation = container.conversations.get(conversationId) ?: return null
-    val resolved = container.agents.resolveSnapshot(conversation.snapshotId)
-    if (resolved.snapshot.mode != AgentMode.TRPG) return null
-    return container.trpg.get(conversationId)
 }
 
 internal fun buildTrpgHeadline(state: TrpgState, chinese: Boolean): String {

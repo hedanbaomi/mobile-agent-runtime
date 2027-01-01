@@ -1,0 +1,11 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_studio_path">End the AI Studio URL with /v1beta or /v1.</string>
+    <string name="provider_vertex_path">Check the Vertex URL. It should end with /publishers/google.</string>
+    <string name="provider_google_model">Enter a Google model ID, not a URL.</string>
+    <string name="provider_google_role">Choose Chat or Vision for Google native APIs.</string>
+    <string name="provider_incompatible_models">Some existing models are incompatible. Check their roles and IDs or add a separate provider.</string>
+    <string name="provider_header_error">Paste only the key. Remove the HTTP header name.</string>
+    <string name="provider_key_cleared">The address changed. Enter a key for this destination.</string>
+</resources>

@@ -1,0 +1,11 @@
+<!-- SPDX-FileCopyrightText: 2026 mobileAgentRuntime contributors -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <string name="provider_studio_path">AI Studio 地址应以 /v1beta 或 /v1 结尾。</string>
+    <string name="provider_vertex_path">请检查 Vertex 地址，结尾应为 /publishers/google。</string>
+    <string name="provider_google_model">请填写 Google 模型 ID，不能填网址。</string>
+    <string name="provider_google_role">Google 原生接口仅支持聊天和视觉模型。</string>
+    <string name="provider_incompatible_models">已有模型与新接口不兼容。请检查模型角色和 ID，或另建服务商。</string>
+    <string name="provider_header_error">只需填写密钥，请移除前面的请求头名称。</string>
+    <string name="provider_key_cleared">地址已变更，已清空输入框。请填写新地址对应的密钥。</string>
+</resources>
